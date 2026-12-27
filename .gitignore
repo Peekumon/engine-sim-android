@@ -10,3 +10,9 @@ compile_commands.json
 
 # Blender temporary files
 *.blend1
+
+android/.gradle/
+android/app/.cxx/
+android/app/build/
+android/build/
+android/local.properties
