@@ -22,35 +22,38 @@ struct EngineHost {
         return f;
     }
 
-    void load(const std::vector<int16_t> &ir, int simHz) {
+    void load(const std::vector<int16_t> &ir, int simHz, const float *c) {  // cylinders, bore, stroke, rod (mm), redline, chamber cc, flywheel kg
         const double pi = 3.14159265358979;
         auto *throttle = new DirectThrottleLinkage;
         throttle->initialize({2.0});
         Engine::Parameters ep;
-        ep.cylinderBanks = 1; ep.cylinderCount = 4; ep.crankshaftCount = 1;
+        ep.cylinderBanks = 1; const int n = (int)c[0]; ep.cylinderCount = n; ep.crankshaftCount = 1;
         ep.exhaustSystemCount = 1; ep.intakeCount = 1; ep.name = "I4";
-        ep.redline = units::rpm(6500); ep.throttle = throttle;
+        ep.redline = units::rpm(c[4]); ep.throttle = throttle;
         ep.initialSimulationFrequency = simHz; ep.initialHighFrequencyGain = 0.01;
         ep.initialNoise = 1.0; ep.initialJitter = 0.5;
         engine->initialize(ep);
 
-        const double stroke = units::distance(86, units::mm);
-        const double rodLen = units::distance(143, units::mm), comp = units::distance(32, units::mm);
+        const double stroke = units::distance(c[2], units::mm), bore = units::distance(c[1], units::mm);
+        const double rodLen = units::distance(c[3], units::mm), comp = units::distance(32, units::mm);
         Crankshaft *crank = engine->getCrankshaft(0);
         Crankshaft::Parameters cp{};
-        cp.mass = units::mass(15, units::kg); cp.flywheelMass = units::mass(8, units::kg);
+        cp.mass = units::mass(15, units::kg); cp.flywheelMass = units::mass(c[6], units::kg);
         cp.momentOfInertia = 0.2; cp.crankThrow = stroke / 2; cp.tdc = pi / 2;
-        cp.frictionTorque = units::torque(8, units::ft_lb); cp.rodJournals = 4;
+        cp.frictionTorque = units::torque(8, units::ft_lb); cp.rodJournals = n;
         crank->initialize(cp);
-        for (int i = 0; i < 4; ++i) crank->setRodJournalAngle(i, (i == 1 || i == 2) ? pi : 0);
+        const int order[6][6] = {{0}, {0, 1}, {0, 2, 1}, {0, 2, 3, 1}, {0, 1, 3, 4, 2}, {0, 4, 2, 5, 1, 3}};
+        double firing[6];
+        for (int k = 0; k < n; ++k) firing[order[n - 1][k]] = k * 4 * pi / n;
+        for (int i = 0; i < n; ++i) crank->setRodJournalAngle(i, std::fmod(firing[i], 2 * pi));
 
         CylinderBank *bank = engine->getCylinderBank(0);
         CylinderBank::Parameters bp{};
-        bp.crankshaft = crank; bp.bore = stroke; bp.deckHeight = stroke / 2 + rodLen + comp;
-        bp.displayDepth = 0.5; bp.cylinderCount = 4;
+        bp.crankshaft = crank; bp.bore = bore; bp.deckHeight = stroke / 2 + rodLen + comp;
+        bp.displayDepth = 0.5; bp.cylinderCount = n;
         bank->initialize(bp);
 
-        for (int i = 0; i < 4; ++i) {
+        for (int i = 0; i < n; ++i) {
             Piston *piston = engine->getPiston(i);
             ConnectingRod *rod = engine->getConnectingRod(i);
             Piston::Parameters pp{};
@@ -64,7 +67,6 @@ struct EngineHost {
             rod->initialize(rp);
         }
 
-        const double firing[4] = {0, 3 * pi, pi, 2 * pi};  // order 1-3-4-2
         Camshaft *cams[2];
         for (int c = 0; c < 2; ++c) {
             Function *lobe = new Function;
@@ -75,9 +77,9 @@ struct EngineHost {
             }
             cams[c] = new Camshaft;
             Camshaft::Parameters p;
-            p.lobes = 4; p.crankshaft = crank; p.lobeProfile = lobe;
+            p.lobes = n; p.crankshaft = crank; p.lobeProfile = lobe;
             cams[c]->initialize(p);
-            for (int i = 0; i < 4; ++i)
+            for (int i = 0; i < n; ++i)
                 cams[c]->setLobeCenterline(i, 2 * pi + (c == 0 ? 1 : -1) * units::angle(110, units::deg) + firing[i]);
         }
         auto *valves = new StandardValvetrain;
@@ -94,7 +96,7 @@ struct EngineHost {
         CylinderHead::Parameters hp{};
         hp.Bank = bank; hp.Valvetrain = valves;
         hp.IntakePortFlow = port(1.0); hp.ExhaustPortFlow = port(0.75);
-        hp.CombustionChamberVolume = units::volume(50, units::cc);
+        hp.CombustionChamberVolume = units::volume(c[5], units::cc);
         hp.IntakeRunnerVolume = units::volume(150, units::cc);
         hp.IntakeRunnerCrossSectionArea = units::area(12, units::cm2);
         hp.ExhaustRunnerVolume = units::volume(50, units::cc);
@@ -119,19 +121,19 @@ struct EngineHost {
         xp.primaryFlowRate = GasSystem::k_carb(200); xp.velocityDecay = 0.5;
         xp.audioVolume = 1.0; xp.impulseResponse = impulse;
         ex->initialize(xp);
-        for (int i = 0; i < 4; ++i) {
+        for (int i = 0; i < n; ++i) {
             head->setIntake(i, intake); head->setExhaustSystem(i, ex);
             head->setSoundAttenuation(i, 1.0); head->setHeaderPrimaryLength(i, units::distance(i * 2, units::inch));
         }
 
         IgnitionModule::Parameters ig;
-        ig.cylinderCount = 4; ig.crankshaft = crank; ig.revLimit = units::rpm(6800);
+        ig.cylinderCount = n; ig.crankshaft = crank; ig.revLimit = units::rpm(c[4] + 200);
         Points timing;
         const double adv[] = {12, 12, 20, 30, 38, 40, 40, 40};
         for (int i = 0; i < 8; ++i) timing.push_back({units::rpm(i * 1000), units::angle(adv[i], units::deg)});
         ig.timingCurve = curve(timing, units::rpm(1000));
         engine->getIgnitionModule()->initialize(ig);
-        for (int i = 0; i < 4; ++i) engine->getIgnitionModule()->setFiringOrder(i, firing[i]);
+        for (int i = 0; i < n; ++i) engine->getIgnitionModule()->setFiringOrder(i, firing[i]);
 
         Fuel::Parameters fp;
         fp.turbulenceToFlameSpeedRatio = curve({{0, 3}, {5, 7.5}, {10, 15}, {20, 30}, {45, 67.5}}, 5);
@@ -141,7 +143,7 @@ struct EngineHost {
         cc.StartingTemperature = units::celcius(25);
         cc.Fuel = engine->getFuel(); cc.Head = head;
         cc.MeanPistonSpeedToTurbulence = curve({{0, 0}, {10, 5}, {20, 10}, {30, 15}}, 10);
-        for (int i = 0; i < 4; ++i) { cc.Piston = engine->getPiston(i); engine->getChamber(i)->initialize(cc); }
+        for (int i = 0; i < n; ++i) { cc.Piston = engine->getPiston(i); engine->getChamber(i)->initialize(cc); }
         engine->calculateDisplacement();
 
         vehicle->initialize({units::mass(1200, units::kg), 0.3, 2.0, 3.4, 0.3, 200});

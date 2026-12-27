@@ -22,6 +22,7 @@ class Vehicle {
         void update(double dt);
         void addToSystem(atg_scs::RigidBodySystem *system, atg_scs::RigidBody *rotatingMass);
         inline double getMass() const { return m_mass; }
+        inline void setRollingResistance(double f) { m_rollingResistance = f; }
         inline double getRollingResistance() const { return m_rollingResistance; }
         inline double getDragCoefficient() const { return m_dragCoefficient; }
         inline double getCrossSectionArea() const { return m_crossSectionArea; }
