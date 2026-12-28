@@ -108,7 +108,7 @@ struct EngineHost {
         ip.volume = units::volume(1.3, units::L); ip.CrossSectionArea = units::area(20, units::cm2);
         ip.InputFlowK = GasSystem::k_carb(500); ip.IdleFlowK = 0;
         ip.RunnerFlowRate = GasSystem::k_carb(200); ip.IdleThrottlePlatePosition = 0.995;
-        ip.MolecularAfr = 12.5; ip.RunnerLength = units::distance(10, units::inch); ip.VelocityDecay = 0.5;
+        ip.MolecularAfr = 15.0; ip.RunnerLength = units::distance(10, units::inch); ip.VelocityDecay = 0.5;
         intake->initialize(ip);
 
         auto *impulse = new ImpulseResponse;
@@ -130,7 +130,7 @@ struct EngineHost {
         ig.cylinderCount = n; ig.crankshaft = crank; ig.revLimit = units::rpm(c[4] + 200);
         Points timing;
         const double adv[] = {12, 12, 20, 30, 38, 40, 40, 40};
-        for (int i = 0; i < 8; ++i) timing.push_back({units::rpm(i * 1000), units::angle(adv[i], units::deg)});
+        for (int i = 0; i < 8; ++i) timing.push_back({units::rpm(i * 1000), units::angle(adv[i] * 0.8, units::deg)});
         ig.timingCurve = curve(timing, units::rpm(1000));
         engine->getIgnitionModule()->initialize(ig);
         for (int i = 0; i < n; ++i) engine->getIgnitionModule()->setFiringOrder(i, firing[i]);

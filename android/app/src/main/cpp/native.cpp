@@ -10,6 +10,7 @@ static std::atomic<bool> running{false}, ignition{false}, starter{false};
 static std::atomic<float> throttle{0}, clutch{0}, brake{0};
 static std::atomic<float> speed{0}, angle{0};
 static std::atomic<int> gear{-1};
+static std::atomic<float> trace[128];
 static std::atomic<int> rpm{0};
 static std::thread simThread;
 static std::shared_ptr<oboe::AudioStream> stream;
@@ -31,7 +32,11 @@ static void loop() {
         if (gear != host->transmission->getGear()) host->transmission->changeGear(gear);
         host->vehicle->setRollingResistance(200 + 8000 * brake);
         host->sim->startFrame(1 / 60.0);
-        while (host->sim->simulateStep()) {}
+        while (host->sim->simulateStep()) {
+            double a = std::fmod(-host->engine->getCrankshaft(0)->m_body.theta, 12.5663706);
+            if (a < 0) a += 12.5663706;
+            trace[(int)(a / 12.5663706 * 128) & 127] = (float)(host->engine->getChamber(0)->m_system.pressure() / 1000);
+        }
         host->sim->endFrame();
         rpm = (int)host->engine->getRpm();
         speed = (float)std::abs(host->vehicle->getSpeed());
@@ -75,6 +80,12 @@ JNI(void, controls)(JNIEnv *, jobject, jboolean ign, jboolean start, jfloat t, j
     ignition = ign; starter = start; throttle = t; clutch = cl; brake = br; gear = g;
 }
 JNI(void, state)(JNIEnv *env, jobject, jfloatArray out) {
-    const float v[3] = {(float)rpm, speed, angle};
-    env->SetFloatArrayRegion(out, 0, 3, v);
+    float v[133] = {(float)rpm, speed, angle};
+    if (host) {
+        double a = std::fmod(-host->engine->getCrankshaft(0)->m_body.theta, 12.5663706);
+        v[3] = (float)(a < 0 ? a + 12.5663706 : a);
+        v[4] = (float)(host->engine->getIntake(0)->m_system.pressure() / 1000);
+    }
+    for (int i = 0; i < 128; ++i) v[5 + i] = trace[i];
+    env->SetFloatArrayRegion(out, 0, 133, v);
 }
