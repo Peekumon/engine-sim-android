@@ -13,8 +13,8 @@
 struct Host { Engine *engine; Vehicle *vehicle; Transmission *transmission; PistonEngineSimulator *sim; };
 static Host *host;
 static std::atomic<bool> running{false}, ignition{false}, starter{false};
-static std::atomic<float> throttle{0}, clutch{0}, brake{0};
-static std::atomic<int> gear{-1};
+static std::atomic<float> throttle{0}, clutch{0};
+static std::atomic<int> gear{-1}, dynoRpm{0};
 static std::thread simThread;
 static std::shared_ptr<oboe::AudioStream> stream;
 static std::mutex frame;
@@ -51,6 +51,9 @@ static void loop() {
             host->engine->setSpeedControl(throttle);
             host->transmission->setClutchPressure(1 - clutch);
             if (gear != host->transmission->getGear()) host->transmission->changeGear(gear);
+            host->sim->m_dyno.m_enabled = dynoRpm > 0;
+            host->sim->m_dyno.m_hold = true;
+            host->sim->m_dyno.m_rotationSpeed = units::rpm(dynoRpm);
             host->sim->startFrame(1 / 60.0);
             while (host->sim->simulateStep()) {}
             host->sim->endFrame();
@@ -126,38 +129,52 @@ JNI(void, stop)(JNIEnv *, jobject) {
     host->sim->endAudioRenderingThread();
 }
 JNI(void, controls)(JNIEnv *, jobject, jboolean ign, jboolean start, jfloat t, jfloat cl, jfloat br, jint g) {
-    ignition = ign; starter = start; throttle = t; clutch = cl; brake = br; gear = g;
+    ignition = ign; starter = start; throttle = t; clutch = cl; dynoRpm = (int)br; gear = g;
 }
-// 0 rpm, 1 m/s, 2 gear, 3 kPa intake, 4 redline, 5 litres, 6 cylinders; then 8 per cylinder
+// header of 16 values, then 12 per cylinder
 JNI(void, state)(JNIEnv *env, jobject, jfloatArray out) {
     if (!host) return;
-    float v[8 + 16 * 8] = {};
+    float v[16 + 32 * 12] = {};
     std::lock_guard<std::mutex> lock(frame);
     Engine *e = host->engine;
-    const int n = std::min(e->getCylinderCount(), 16);
-    v[0] = (float)e->getRpm();
-    v[1] = (float)std::abs(host->vehicle->getSpeed());
+    const int n = std::min(e->getCylinderCount(), 32);
+    const double torque = dynoRpm > 0 ? std::abs(host->sim->getFilteredDynoTorque()) : 0;
+    const double cycle = std::fmod(-e->getCrankshaft(0)->m_body.theta, 12.5663706);
+    v[0] = (float)e->getRpm(); v[1] = (float)std::abs(host->vehicle->getSpeed());
     v[2] = (float)host->transmission->getGear();
-    v[3] = (float)(e->getIntake(0)->m_system.pressure() / 1000);
+    v[3] = (float)(e->getManifoldPressure() / 1000);
     v[4] = (float)units::toRpm(e->getRedline());
     v[5] = (float)(e->getDisplacement() / units::volume(1, units::L));
     v[6] = (float)n;
+    v[7] = (float)(torque / units::torque(1, units::ft_lb));
+    v[8] = (float)(v[7] * v[0] / 5252);
+    v[9] = (float)e->getIntakeAfr();
+    v[10] = (float)(e->getExhaustO2() * 100);
+    v[11] = (float)(e->getTotalVolumeFuelConsumed() / units::volume(1, units::L));
+    v[12] = (float)(e->getIntakeFlowRate() / units::scfm);
+    v[13] = (float)(cycle < 0 ? cycle + 12.5663706 : cycle);
     for (int i = 0; i < n; ++i) {
-        float *c = v + 8 + 8 * i;
+        float *c = v + 16 + 12 * i;
         Piston *p = e->getPiston(i);
-        ConnectingRod *rod = e->getConnectingRod(i);
+        ConnectingRod *rod = e->getConnectingRod(i), *master = rod->getMasterRod();
         CylinderBank *bank = p->getCylinderBank();
-        Crankshaft *crank = rod->getCrankshaft();
+        // radial slave rods have no crankshaft of their own
+        Crankshaft *crank = master ? master->getCrankshaft() : rod->getCrankshaft();
         CylinderHead *head = e->getHead(bank->getIndex());
-        double x, y;
+        const double ox = crank->getPosX(), oy = crank->getPosY(), a = bank->getAngle();
+        double x, y, mx, my;
         rod->m_body.localToWorld(0, rod->getBigEndLocal(), &x, &y);
-        const double reach = bank->getDeckHeight(), ox = crank->getPosX(), oy = crank->getPosY();
-        c[0] = (float)bank->getAngle();
-        c[1] = (float)((p->m_body.p_x - ox) / reach); c[2] = (float)((p->m_body.p_y - oy) / reach);
-        c[3] = (float)((x - ox) / reach); c[4] = (float)((y - oy) / reach);
-        c[5] = (float)(head->intakeValveLift(p->getCylinderIndex()) / units::distance(1, units::mm));
-        c[6] = (float)(head->exhaustValveLift(p->getCylinderIndex()) / units::distance(1, units::mm));
-        c[7] = (float)(e->getChamber(i)->m_system.pressure() / 1000);
+        mx = x; my = y;
+        if (master) master->m_body.localToWorld(0, master->getBigEndLocal(), &mx, &my);
+        c[0] = (float)a;
+        c[1] = (float)((p->m_body.p_x - ox) * -std::sin(a) + (p->m_body.p_y - oy) * std::cos(a));
+        c[2] = (float)(x - ox); c[3] = (float)(y - oy);
+        c[4] = (float)(mx - ox); c[5] = (float)(my - oy);
+        c[6] = (float)(head->intakeValveLift(p->getCylinderIndex()) / units::distance(1, units::mm));
+        c[7] = (float)(head->exhaustValveLift(p->getCylinderIndex()) / units::distance(1, units::mm));
+        c[8] = (float)(e->getChamber(i)->m_system.pressure() / 1000);
+        c[9] = (float)bank->getBore(); c[10] = (float)bank->getDeckHeight();
+        c[11] = (float)p->getCylinderIndex();
     }
-    env->SetFloatArrayRegion(out, 0, 8 + 16 * 8, v);
+    env->SetFloatArrayRegion(out, 0, 16 + 32 * 12, v);
 }

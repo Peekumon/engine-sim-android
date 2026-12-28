@@ -2,7 +2,10 @@ package com.enginesim;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.content.Intent;
+import android.content.*;
+import android.database.Cursor;
+import android.net.Uri;
+import android.provider.OpenableColumns;
 import android.graphics.*;
 import android.os.Bundle;
 import android.view.*;
@@ -10,6 +13,7 @@ import android.widget.Toast;
 import java.io.*;
 import java.util.*;
 import java.util.zip.*;
+import java.util.regex.*;
 
 public class MainActivity extends Activity {
     static { System.loadLibrary("enginesim"); }
@@ -20,10 +24,13 @@ public class MainActivity extends Activity {
     native void state(float[] out);
 
     boolean dirty = true, ignition, starter, mph;
-    float throttle, clutch, brake;
+    float throttle, clutch;
+    boolean dyno;
+    float dynoRpm = 3000;
+    int layer;
     int gear = -1, page, simHz = 8000;
     String engine = "engines/atg-video-2/01_subaru_ej25_eh.mr", name = "";
-    final float[] live = new float[136];
+    final float[] live = new float[400];
     Dash dash;
 
     @Override protected void onCreate(Bundle saved) {
@@ -56,21 +63,36 @@ public class MainActivity extends Activity {
 
     // The native side compiles assets/main.mr, the same entry point as the desktop app
     void loadEngine() {
-        String main = "import \"engine_sim.mr\"\nimport \"themes/default.mr\"\nimport \"" + engine
-                + "\"\n\nuse_default_theme()\nmain()\n";
+        String call = entry(new File(getFilesDir(), "assets/" + engine));
+        if (call == null) { toast("No engine found in " + engine); return; }
+        String main = "import \"engine_sim.mr\"\nimport \"themes/default.mr\"\nimport \"" + engine + "\"\n\n" + call + "\n";
         try (OutputStream out = new FileOutputStream(new File(getFilesDir(), "assets/main.mr"))) {
             out.write(main.getBytes("UTF-8"));
         } catch (IOException e) { toast(e.toString()); return; }
         String result = load(getFilesDir().getPath(), simHz);
         if (result.startsWith("!")) new AlertDialog.Builder(this).setTitle("Engine failed to load").setMessage(result.substring(1)).show();
-        else name = result;
+        else { name = result; if (dash != null) for (float[] f : dash.peak) f[0] = f[1] = 0; }
+    }
+    static String entry(File f) {
+        try (InputStream in = new FileInputStream(f)) {
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            copy(in, bytes);
+            String src = bytes.toString("UTF-8").replaceAll("//.*", "");
+            if (Pattern.compile("(?m)^(main|set_engine)\\s*\\(").matcher(src).find()) return "";
+            if (Pattern.compile("node\\s+main\\b").matcher(src).find()) return "use_default_theme()\nmain()";
+            Matcher m = Pattern.compile("public\\s+node\\s+(\\w+)\\s*\\{\\s*alias\\s+output\\s+__out\\s*:\\s*engine\\s*;").matcher(src);
+            String node = null;
+            while (m.find()) node = m.group(1);
+            return node == null ? null : "use_default_theme()\nset_engine(" + node + "())";
+        } catch (IOException e) { return null; }
     }
     void select(String path) {
         stop();
         engine = path;
         getPreferences(0).edit().putString("mr", path).apply();
-        ignition = false;
+        ignition = dyno = false;
         gear = -1;
+        layer = 0;
         loadEngine();
         send();
         start();
@@ -82,19 +104,19 @@ public class MainActivity extends Activity {
         start();
     }
     @Override protected void onPause() {
-        throttle = clutch = brake = 0;
+        throttle = clutch = 0;
         starter = false;
         stop();
         super.onPause();
     }
-    void send() { controls(ignition, starter, throttle, clutch, brake, gear); }
+    void send() { controls(ignition, starter, throttle, clutch, dyno ? dynoRpm : 0, gear); }
 
     void find(File dir, String prefix, List<String> found) {
         File[] files = dir.listFiles();
         if (files == null) return;
         for (File f : files) {
             if (f.isDirectory()) find(f, prefix + f.getName() + "/", found);
-            else if (f.getName().endsWith(".mr") && !f.getName().equals("radial.mr")) found.add(prefix + f.getName());
+            else if (f.getName().endsWith(".mr") && entry(f) != null) found.add(prefix + f.getName());
         }
     }
     void menu() {
@@ -108,7 +130,8 @@ public class MainActivity extends Activity {
                 new AlertDialog.Builder(this).setItems(list, (x, k) -> select(list[k])).show();
             } else if (i == 1) {
                 startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
-                        .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), 1);
+                        .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                        .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), 1);
             } else if (i == 2) {
                 mph = !mph;
                 getPreferences(0).edit().putBoolean("mph", mph).apply();
@@ -121,74 +144,161 @@ public class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int request, int result, Intent data) {
         if (result != RESULT_OK || data == null) return;
-        File file = new File(getFilesDir(), "assets/engines/imported/custom_" + System.currentTimeMillis() + ".mr");
-        file.getParentFile().mkdirs();
-        try (InputStream in = getContentResolver().openInputStream(data.getData());
-             OutputStream out = new FileOutputStream(file)) {
-            copy(in, out);
-            engine = "engines/imported/" + file.getName();
-            getPreferences(0).edit().putString("mr", engine).apply();
-            dirty = true;
-            ignition = false;
-            gear = -1;
-        } catch (IOException e) { toast(e.toString()); }
+        List<Uri> uris = new ArrayList<>();
+        ClipData clip = data.getClipData();
+        if (clip == null) uris.add(data.getData());
+        else for (int i = 0; i < clip.getItemCount(); i++) uris.add(clip.getItemAt(i).getUri());
+        File dir = new File(getFilesDir(), "assets/engines/imported");
+        dir.mkdirs();
+        String chosen = null;
+        for (Uri uri : uris) {
+            String file = "custom.mr";
+            try (Cursor q = getContentResolver().query(uri, null, null, null, null)) {
+                if (q != null && q.moveToFirst()) file = q.getString(q.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME));
+            }
+            file = file.replaceAll("[^A-Za-z0-9._-]", "_");
+            if (!file.endsWith(".mr")) { toast(file + " is not a .mr file (unzip archives first)"); continue; }
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                copy(in, bytes);
+                byte[] all = bytes.toByteArray();
+                int skip = all.length > 2 && all[0] == (byte) 0xEF && all[1] == (byte) 0xBB && all[2] == (byte) 0xBF ? 3 : 0;
+                File target = new File(dir, file);
+                try (OutputStream out = new FileOutputStream(target)) { out.write(all, skip, all.length - skip); }
+                if (entry(target) != null) chosen = "engines/imported/" + file;
+            } catch (IOException e) { toast(e.toString()); }
+        }
+        if (chosen == null) return;
+        engine = chosen;
+        getPreferences(0).edit().putString("mr", engine).apply();
+        dirty = true;
+        ignition = dyno = false;
+        gear = -1;
+        layer = 0;
     }
 
-    /** Original-style panel layout on a 1600 x 900 virtual canvas, centred on the screen. */
+    /** The desktop app's panel grid, 1600 x 900, centred. */
     class Dash extends View {
         static final int BG = 0xff0e1012, PINK = 0xfff394be, BLUE = 0xff77cee0, YELLOW = 0xfffdbd2e, RED = 0xffee4445, ORANGE = 0xfff4802a;
         final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         float scale = 1, left, top;
-        final float[] trace = new float[200];
-        Dash() { super(MainActivity.this); p.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)); p.setStrokeCap(Paint.Cap.ROUND); }
+        final float[][] history = new float[3][160];
+        final float[][] peak = new float[32][2], peakAt = new float[32][2];
+        Dash() { super(MainActivity.this); p.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)); }
 
+        Paint fill(int color) { p.setStyle(Paint.Style.FILL); p.setColor(color); return p; }
         void text(Canvas c, String s, float x, float y, float size, int color) {
-            p.setStyle(Paint.Style.FILL); p.setColor(color); p.setTextSize(size); p.setTextAlign(Paint.Align.CENTER);
-            c.drawText(s, x, y, p);
+            fill(color).setTextSize(size); p.setTextAlign(Paint.Align.CENTER); c.drawText(s, x, y, p);
         }
         void line(Canvas c, float x, float y, float x2, float y2, float w, int color) {
-            p.setStyle(Paint.Style.FILL); p.setColor(color); p.setStrokeWidth(w); c.drawLine(x, y, x2, y2, p);
+            fill(color).setStrokeWidth(w); c.drawLine(x, y, x2, y2, p);
         }
-        void dot(Canvas c, float x, float y, float r, int color) {
-            p.setStyle(Paint.Style.FILL); p.setColor(color); c.drawCircle(x, y, r, p);
+        void panel(Canvas c, float l, float t, float w, float h, String title) {
+            p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(2); p.setColor(0xff8a8d92); c.drawRect(l, t, l + w, t + h, p);
+            text(c, title, l + w / 2, t + 24, 18, Color.WHITE);
         }
-        void panel(Canvas c, float l, float t, float r, float b, String title) {
-            p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(2); p.setColor(0xff8a8d92); c.drawRect(l, t, r, b, p);
-            text(c, title, (l + r) / 2, t + 28, 22, Color.WHITE);
-        }
-        void gauge(Canvas c, float x, float y, float r, float frac, String label, float redFrom) {
+        void gauge(Canvas c, float l, float t, float w, float h, String title, float value, float min, float max, String unit, float red) {
+            panel(c, l, t, w, h, title);
+            float r = Math.min(w, h - 30) * 0.42f, x = l + w / 2, y = t + 30 + r;
             for (int i = 0; i <= 40; i++) {
                 double a = Math.toRadians(135 + 6.75 * i);
-                float cs = (float) Math.cos(a), sn = (float) Math.sin(a), in = i % 5 == 0 ? r - 14 : r - 7;
-                line(c, x + in * cs, y + in * sn, x + r * cs, y + r * sn, 2, i / 40f >= redFrom ? RED : Color.WHITE);
+                float cs = (float) Math.cos(a), sn = (float) Math.sin(a), in = r - (i % 5 == 0 ? 12 : 6);
+                line(c, x + in * cs, y + in * sn, x + r * cs, y + r * sn, 2, i / 40f >= red ? RED : Color.WHITE);
             }
-            double a = Math.toRadians(135 + 270 * Math.max(0, Math.min(1, frac)));
-            line(c, x, y, x + (r - 18) * (float) Math.cos(a), y + (r - 18) * (float) Math.sin(a), 6, RED);
-            text(c, label, x, y + r, r > 80 ? 34 : 24, Color.WHITE);
+            double a = Math.toRadians(135 + 270 * Math.max(0, Math.min(1, (value - min) / (max - min))));
+            line(c, x, y, x + (r - 14) * (float) Math.cos(a), y + (r - 14) * (float) Math.sin(a), 5, RED);
+            text(c, (Math.abs(value) < 20 ? String.format("%.1f", value) : String.valueOf(Math.round(value))) + unit, x, y + r * 0.95f, Math.max(18, r * 0.27f), Color.WHITE);
         }
-        // One slot per cylinder, tilted to its bank angle, from the simulated positions
-        void engine(Canvas c) {
-            int n = (int) live[6], cols = n > 8 ? (n + 1) / 2 : Math.max(1, n), rows = n > 8 ? 2 : 1;
+        void scope(Canvas c, float l, float t, float w, float h, String title, float[] data, int color) {
+            panel(c, l, t, w, h, title);
+            float max = 1;
+            for (float v : data) max = Math.max(max, v);
+            for (int i = 1; i < data.length; i++)
+                line(c, l + 4 + (w - 8) * (i - 1) / data.length, t + h - 6 - (h - 40) * data[i - 1] / max,
+                        l + 4 + (w - 8) * i / data.length, t + h - 6 - (h - 40) * data[i] / max, 2, color);
+        }
+        int shade(int color, float k) {
+            return Color.rgb((int) (Color.red(color) * k), (int) (Color.green(color) * k), (int) (Color.blue(color) * k));
+        }
+
+        // Cross-section in real engine coordinates, so inline, V, boxer and radial layouts all come out right
+        void engine(Canvas c, int n) {
+            float minX = -0.05f, maxX = 0.05f, minY = -0.06f, maxY = 0.06f;
+            int layers = 1;
             for (int i = 0; i < n; i++) {
-                int at = 8 + 8 * i;
-                float w = 780f / cols, size = Math.min(w * 0.8f, 370f / rows);
-                float x = 410 + w * (i % cols + 0.5f), y = 500f / rows * (i / cols + 1) - 40;
-                float px = x + size * live[at + 1], py = y - size * live[at + 2];
-                float jx = x + size * live[at + 3], jy = y - size * live[at + 4];
-                float half = Math.min(size * 0.2f, w * 0.3f);
-                line(c, x, y, jx, jy, half * 0.6f, 0xffaaaaaa);
-                line(c, jx, jy, px, py, half * 0.35f, 0xffdddddd);
-                dot(c, x, y, half * 0.4f, 0xffaaaaaa);
-                c.save();
-                c.rotate((float) -Math.toDegrees(live[at]), x, y);
-                float crown = y - size, along = (float) Math.hypot(px - x, py - y);
-                line(c, x - half - 5, crown, x - half - 5, y - size * 0.45f, 5, PINK);
-                line(c, x + half + 5, crown, x + half + 5, y - size * 0.45f, 5, PINK);
-                line(c, x - half, y - along, x + half, y - along, half * 0.55f, live[at + 7] > 2500 ? YELLOW : Color.WHITE);
-                line(c, x - half, crown + live[at + 5], x - 6, crown + live[at + 5], 6, BLUE);
-                line(c, x + 6, crown + live[at + 6], x + half, crown + live[at + 6], 6, YELLOW);
-                c.restore();
+                int at = 16 + 12 * i;
+                float a = live[at], reach = live[at + 10] + live[at + 9] * 1.25f, side = live[at + 9] * 0.9f;
+                for (int e = -1; e <= 1; e += 2) {
+                    float x = -(float) Math.sin(a) * reach + e * side * (float) Math.cos(a);
+                    float y = (float) Math.cos(a) * reach + e * side * (float) Math.sin(a);
+                    minX = Math.min(minX, x); maxX = Math.max(maxX, x); minY = Math.min(minY, y); maxY = Math.max(maxY, y);
+                }
+                layers = Math.max(layers, (int) live[at + 11] + 1);
             }
+            float s = Math.min(720 / (maxX - minX), 500 / (maxY - minY));
+            float cx = 800 - (minX + maxX) / 2 * s, cy = 270 + (minY + maxY) / 2 * s;
+            // back layers first and darker; the selected layer is drawn last
+            for (int d = layers - 1; d >= 0; d--) {
+                int which = (layer + d) % layers;
+                float k = d == 0 ? 1 : 0.35f;
+                for (int i = 0; i < n; i++) {
+                    int at = 16 + 12 * i;
+                    if ((int) live[at + 11] != which) continue;
+                    float bore = live[at + 9] * s, deck = live[at + 10] * s, pos = live[at + 1] * s, h = bore / 2;
+                    float jx = cx + live[at + 2] * s, jy = cy - live[at + 3] * s, mx = cx + live[at + 4] * s, my = cy - live[at + 5] * s;
+                    // crank web and counterweight
+                    fill(shade(0xffaaaaaa, k));
+                    float throwR = (float) Math.hypot(mx - cx, my - cy), turn = (float) Math.toDegrees(Math.atan2(cy - my, cx - mx));
+                    c.drawArc(cx - throwR * 1.35f, cy - throwR * 1.35f, cx + throwR * 1.35f, cy + throwR * 1.35f, turn - 70, 140, true, p);
+                    p.setStrokeCap(Paint.Cap.ROUND);
+                    line(c, cx, cy, mx, my, h * 0.55f, shade(0xffaaaaaa, k));
+                    c.drawCircle(cx, cy, h * 0.4f, p);
+                    float a = live[at];
+                    float px = cx - (float) Math.sin(a) * pos, py = cy - (float) Math.cos(a) * pos;
+                    line(c, jx, jy, px, py, h * 0.32f, shade(0xffe4e4e4, k));
+                    fill(shade(0xffe4e4e4, k)); c.drawCircle(jx, jy, h * 0.3f, p);
+                    p.setStrokeCap(Paint.Cap.BUTT);
+                    c.save();
+                    c.rotate((float) -Math.toDegrees(a), cx, cy);
+                    float crown = cy - deck, pin = cy - pos;
+                    // liner walls
+                    line(c, cx - h - bore * 0.05f, crown, cx - h - bore * 0.05f, cy - deck * 0.5f, bore * 0.09f, shade(PINK, k));
+                    line(c, cx + h + bore * 0.05f, crown, cx + h + bore * 0.05f, cy - deck * 0.5f, bore * 0.09f, shade(PINK, k));
+                    // piston with its curved skirt
+                    Path piston = new Path();
+                    float up = pin - bore * 0.36f, down = pin + bore * 0.34f;
+                    piston.moveTo(cx - h, up); piston.lineTo(cx + h, up); piston.lineTo(cx + h, down);
+                    piston.lineTo(cx + h * 0.7f, down); piston.quadTo(cx, pin - bore * 0.12f, cx - h * 0.7f, down);
+                    piston.lineTo(cx - h, down); piston.close();
+                    c.drawPath(piston, fill(shade(Color.WHITE, k)));
+                    for (int g = 1; g <= 2; g++) line(c, cx - h, up + bore * 0.06f * g, cx + h, up + bore * 0.06f * g, 2, BG);
+                    fill(BG); c.drawCircle(cx, pin, bore * 0.08f, p);
+                    if (live[at + 8] > 2000) { fill(0x99fdbd2e); c.drawRect(cx - h, crown, cx + h, up, p); }
+                    // head with two ports
+                    Path head = new Path();
+                    head.moveTo(cx - h * 1.25f, crown); head.lineTo(cx - h * 0.8f, crown - bore * 0.55f);
+                    head.lineTo(cx + h * 0.8f, crown - bore * 0.55f); head.lineTo(cx + h * 1.25f, crown); head.close();
+                    c.drawPath(head, fill(shade(PINK, k)));
+                    for (int v = 0; v < 2; v++) {
+                        int side = v == 0 ? -1 : 1, color = shade(v == 0 ? BLUE : YELLOW, k);
+                        float lift = live[at + 6 + v] * 0.001f * s * 1.6f, vx = cx + side * h * 0.45f;
+                        float tip = crown - bore * 0.82f;
+                        line(c, vx, crown - bore * 0.05f, cx + side * h * 1.7f, crown - bore * 0.35f, bore * 0.2f, shade(PINK, k));
+                        line(c, vx, crown + lift, vx, tip + lift, bore * 0.07f, color);
+                        line(c, vx - h * 0.3f, crown + lift, vx + h * 0.3f, crown + lift, bore * 0.08f, color);
+                        // remember where in the cycle each valve is fully open, to turn its cam
+                        if (live[at + 6 + v] > peak[i][v]) { peak[i][v] = live[at + 6 + v]; peakAt[i][v] = live[13]; }
+                        fill(color);
+                        float camY = tip - bore * 0.17f;
+                        c.drawCircle(vx, camY, bore * 0.15f, p);
+                        double turnCam = Math.PI / 2 + (live[13] - peakAt[i][v]) / 2;
+                        line(c, vx, camY, vx + bore * 0.2f * (float) Math.cos(turnCam), camY + bore * 0.2f * (float) Math.sin(turnCam), bore * 0.14f, color);
+                    }
+                    c.restore();
+                    fill(shade(0xff666666, k)); c.drawCircle(cx, cy, h * 0.14f, p);
+                }
+            }
+            if (layers > 1) text(c, "LAYER " + (layer % layers + 1) + "/" + layers + " (TAP)", 800, 520, 18, Color.LTGRAY);
         }
 
         @Override protected void onDraw(Canvas c) {
@@ -201,78 +311,85 @@ public class MainActivity extends Activity {
             c.scale(scale, scale);
             int n = (int) live[6];
             gear = Math.min(gear, 7);
+            float rpm = live[0], red = Math.max(1000, live[4]), top10 = (float) Math.ceil(red / 1000 + 1) * 1000;
+            float theory = live[5] * rpm / 120 / 24.47f / 0.001195f;
             panel(c, 0, 0, 400, 90, name);
-            text(c, n + " CYL -- " + String.format("%.1f L", live[5]), 200, 70, 24, Color.LTGRAY);
-            panel(c, 0, 90, 200, 300, "MANIFOLD");
-            gauge(c, 100, 200, 70, live[3] / 110, Math.round(live[3]) + " kPa", 2);
-            panel(c, 200, 90, 400, 300, "GEAR");
-            text(c, live[2] < 0 ? "N" : String.valueOf((int) live[2] + 1), 300, 225, 100, Color.WHITE);
-            panel(c, 0, 300, 400, 500, "IGNITION");
-            for (int k = 0; k < n && k < 16; k++)
-                dot(c, 60 + 40 * (k % 8), 390 + 50 * (k / 8), 16, live[15 + 8 * k] > 2500 ? YELLOW : 0xff333333);
-            panel(c, 400, 0, 1200, 530, "");
-            if (page == 0) engine(c);
-            else for (int k = 0; k < n && k < 16; k++)
-                text(c, "CYL " + (k + 1) + "   " + Math.round(live[15 + 8 * k]) + " kPa   IN " + String.format("%.1f", live[13 + 8 * k])
-                        + " mm   EX " + String.format("%.1f", live[14 + 8 * k]) + " mm", 800, 45 + 30 * k, 24, Color.WHITE);
-            panel(c, 400, 530, 1200, 700, "CYLINDER 1 PRESSURE");
-            System.arraycopy(trace, 1, trace, 0, trace.length - 1);
-            trace[trace.length - 1] = live[15];
-            float max = 1000;
-            for (float t : trace) max = Math.max(max, t);
-            for (int i = 1; i < trace.length; i++)
-                line(c, 410 + 3.9f * (i - 1), 690 - 120 * trace[i - 1] / max, 410 + 3.9f * i, 690 - 120 * trace[i] / max, 3, ORANGE);
-            float top10 = (float) Math.ceil(live[4] / 1000) + 1;
-            panel(c, 1200, 0, 1600, 260, "ENGINE SPEED");
-            gauge(c, 1400, 140, 100, live[0] / (top10 * 1000), Math.round(live[0]) + " RPM", live[4] / (top10 * 1000));
-            panel(c, 1200, 260, 1600, 500, "VEHICLE SPEED");
-            float speed = live[1] * (mph ? 2.237f : 3.6f);
-            gauge(c, 1400, 385, 90, speed / 260, Math.round(speed) + (mph ? " MPH" : " KM/H"), 2);
-
-            String[] names = {"IGN", "START", "GEAR -", "GEAR +", "MENU"};
-            for (int i = 0; i < 5; i++) {
-                boolean lit = (i == 0 && ignition) || (i == 1 && starter);
-                panel(c, 400 + i * 160, 700, 560 + i * 160, 900, "");
-                text(c, names[i], 480 + i * 160, 810, 32, lit ? RED : Color.WHITE);
-                if (lit) line(c, 440 + i * 160, 840, 520 + i * 160, 840, 8, RED);
+            text(c, n + " CYL -- " + String.format("%.2f L  %d CC", live[5], Math.round(live[5] * 1000)), 200, 66, 22, Color.LTGRAY);
+            gauge(c, 0, 90, 133, 170, "TORQUE", live[7], 0, 800, "", 2);
+            gauge(c, 133, 90, 133, 170, "HP", live[8], 0, 800, "", 2);
+            gauge(c, 266, 90, 134, 170, "AIR SCFM", live[12], 0, 1200, "", 2);
+            gauge(c, 0, 260, 133, 170, "IN. AFR", live[9], 0, 50, "", 2);
+            gauge(c, 133, 260, 133, 170, "EX. O2", live[10], 0, 21, "%", 2);
+            gauge(c, 266, 260, 134, 170, "VOL. EFF", theory > 1 ? 100 * live[12] / theory : 0, 0, 150, "%", 0.85f);
+            panel(c, 0, 430, 133, 130, "GEAR");
+            text(c, live[2] < 0 ? "N" : String.valueOf((int) live[2] + 1), 66, 525, 70, Color.WHITE);
+            panel(c, 133, 430, 133, 130, "FUEL");
+            text(c, String.format("%.3f L", live[11]), 200, 500, 22, Color.WHITE);
+            text(c, String.format("%.3f GAL", live[11] / 3.785f), 200, 530, 16, Color.LTGRAY);
+            panel(c, 266, 430, 134, 130, "IGNITION");
+            for (int k = 0; k < n; k++) {
+                fill(live[24 + 12 * k] > 2000 ? YELLOW : 0xff333333);
+                c.drawCircle(282 + 20 * (k % 6), 470 + 17 * (k / 6), 8, p);
             }
-            pedal(c, 0, 400, "CLUTCH", clutch);
-            pedal(c, 1200, 1400, "BRAKE", brake);
-            pedal(c, 1400, 1600, "THROTTLE", throttle);
+
+            panel(c, 400, 0, 800, 530, "");
+            engine(c, n);
+            for (int i = 0; i < 3; i++) System.arraycopy(history[i], 1, history[i], 0, history[i].length - 1);
+            history[0][159] = live[24];
+            history[1][159] = Math.max(live[22], live[23]);
+            history[2][159] = rpm;
+            scope(c, 400, 530, 267, 170, "CYL 1 PRESSURE", history[0], ORANGE);
+            scope(c, 667, 530, 266, 170, "VALVE LIFT", history[1], BLUE);
+            scope(c, 933, 530, 267, 170, "RPM TRACE", history[2], YELLOW);
+
+            gauge(c, 1200, 0, 200, 250, "ENGINE SPEED", rpm, 0, top10, " rpm", red / top10);
+            gauge(c, 1400, 0, 200, 250, "VEHICLE SPEED", live[1] * (mph ? 2.237f : 3.6f), 0, mph ? 220 : 350, mph ? " mph" : " km/h", 2);
+            gauge(c, 1200, 250, 200, 230, "MANIFOLD", (live[3] - 101.325f) * 0.2953f, -30, 5, " inHg", 0.9f);
+            panel(c, 1400, 250, 200, 230, "THROTTLE PLATE");
+            line(c, 1450, 300, 1450, 450, 4, Color.WHITE);
+            line(c, 1550, 300, 1550, 450, 4, Color.WHITE);
+            c.save(); c.rotate(-80 * throttle, 1500, 375); line(c, 1455, 375, 1545, 375, 4, Color.WHITE); c.restore();
+
+            String[] names = {"IGN", "START", "DYNO", "GEAR -", "GEAR +", "MENU"};
+            for (int i = 0; i < 6; i++) {
+                boolean lit = (i == 0 && ignition) || (i == 1 && starter) || (i == 2 && dyno);
+                panel(c, 400 + i * 800 / 6f, 700, 800 / 6f, 200, "");
+                text(c, names[i], 400 + (i + 0.5f) * 800 / 6, 810, 28, lit ? RED : Color.WHITE);
+            }
+            pedal(c, 0, 560, 400, "CLUTCH", clutch, Math.round(clutch * 100) + "%");
+            pedal(c, 1200, 480, 200, "DYNO SPEED", dynoRpm / 10000, Math.round(dynoRpm) + " rpm" + (dyno ? "" : " (off)"));
+            pedal(c, 1400, 480, 200, "THROTTLE", throttle, Math.round(throttle * 100) + "%");
             postInvalidateOnAnimation();
         }
-        void pedal(Canvas c, float l, float r, String name, float v) {
-            p.setStyle(Paint.Style.FILL); p.setColor(0x66ee4445); c.drawRect(l, 900 - 380 * v, r, 900, p);
-            panel(c, l, 500, r, 900, name);
-            text(c, Math.round(v * 100) + "%", (l + r) / 2, 710, 36, Color.WHITE);
+        void pedal(Canvas c, float l, float t, float w, String title, float v, String label) {
+            fill(0x66ee4445); c.drawRect(l, 900 - (870 - t) * v, l + w, 900, p);
+            panel(c, l, t, w, 900 - t, title);
+            text(c, label, l + w / 2, (t + 900) / 2, 26, Color.WHITE);
         }
 
         @Override public boolean onTouchEvent(MotionEvent e) {
             int action = e.getActionMasked();
-            throttle = clutch = brake = 0;
+            throttle = clutch = 0;
             starter = false;
             for (int i = 0; i < e.getPointerCount(); i++) {
-                boolean lifted = action == MotionEvent.ACTION_CANCEL || (i == e.getActionIndex()
-                        && (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP));
-                if (lifted) continue;
+                if (action == MotionEvent.ACTION_CANCEL || (i == e.getActionIndex()
+                        && (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP))) continue;
                 float x = (e.getX(i) - left) / scale, y = (e.getY(i) - top) / scale;
-                float v = Math.max(0, Math.min(1, (870 - y) / 320));
-                if (y > 500 && x < 400) clutch = v;
-                else if (y > 500 && x >= 1200 && x < 1400) brake = v;
-                else if (y > 500 && x >= 1400) throttle = v;
-                else if (y >= 700 && x >= 560 && x < 720) starter = true;
+                if (x < 400 && y > 560) clutch = Math.max(0, Math.min(1, (870 - y) / 260));
+                else if (x >= 1400 && y > 480) throttle = Math.max(0, Math.min(1, (870 - y) / 340));
+                else if (x >= 1200 && x < 1400 && y > 480) dynoRpm = 500 + 9500 * Math.max(0, Math.min(1, (870 - y) / 340));
+                else if (y >= 700 && x >= 533 && x < 667) starter = true;
             }
             if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
                 float x = (e.getX(e.getActionIndex()) - left) / scale, y = (e.getY(e.getActionIndex()) - top) / scale;
                 if (y >= 700 && x >= 400 && x < 1200) {
-                    int b = (int) ((x - 400) / 160);
+                    int b = (int) ((x - 400) * 6 / 800);
                     if (b == 0) ignition = !ignition;
-                    if (b == 2) gear = Math.max(-1, gear - 1);
-                    if (b == 3) gear = Math.min(7, gear + 1);
-                    if (b == 4) menu();
-                } else if (x >= 400 && x < 1200 && y < 530) {
-                    page = 1 - page;  // tap the engine view to switch pages
-                }
+                    if (b == 2) dyno = !dyno;
+                    if (b == 3) gear = Math.max(-1, gear - 1);
+                    if (b == 4) gear = Math.min(7, gear + 1);
+                    if (b == 5) menu();
+                } else if (x >= 400 && x < 1200 && y < 530) layer++;
             }
             send();
             return true;
