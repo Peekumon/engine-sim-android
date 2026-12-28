@@ -15,3 +15,14 @@ android {
     externalNativeBuild { cmake { path 'src/main/cpp/CMakeLists.txt' } }
 }
 dependencies { implementation 'com.google.oboe:oboe:1.9.0' }
+
+// Ship the original assets/ and es/ folders as one archive
+def dataDir = layout.buildDirectory.dir('data').get().asFile
+tasks.register('dataZip', Zip) {
+    from('../../assets') { into 'assets' }
+    from('../../es') { into 'es' }
+    destinationDirectory = dataDir
+    archiveFileName = 'data.zip'
+}
+android.sourceSets.main.assets.srcDirs = [dataDir]
+preBuild.dependsOn 'dataZip'
