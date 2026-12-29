@@ -17,14 +17,14 @@ import java.util.regex.*;
 
 public class MainActivity extends Activity {
     static { System.loadLibrary("enginesim"); }
-    native String load(String dir, int simHz);
+    native String load(String dir, int simHz, int rotors);
     native void start();
     native void stop();
-    native void controls(boolean ignition, boolean starter, float throttle, float clutch, float brake, int gear);
+    native void controls(boolean ignition, boolean starter, float throttle, float clutch, float dynoSpeed, int gear, float brake);
     native void state(float[] out);
 
     boolean dirty = true, ignition, starter, mph;
-    float throttle, clutch;
+    float throttle, clutch, brake, shaft, lastCycle;
     boolean dyno;
     float dynoRpm = 3000;
     int layer;
@@ -62,14 +62,20 @@ public class MainActivity extends Activity {
     void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); }
 
     // The native side compiles assets/main.mr, the same entry point as the desktop app
+    int rotors() { return engine.startsWith("rotary:") ? engine.charAt(7) - '0' : 0; }
     void loadEngine() {
+        if (rotors() > 0) {
+            name = load(getFilesDir().getPath(), simHz, rotors());
+            if (dash != null) for (float[] f : dash.peak) f[0] = f[1] = 0;
+            return;
+        }
         String call = entry(new File(getFilesDir(), "assets/" + engine));
         if (call == null) { toast("No engine found in " + engine); return; }
         String main = "import \"engine_sim.mr\"\nimport \"themes/default.mr\"\nimport \"" + engine + "\"\n\n" + call + "\n";
         try (OutputStream out = new FileOutputStream(new File(getFilesDir(), "assets/main.mr"))) {
             out.write(main.getBytes("UTF-8"));
         } catch (IOException e) { toast(e.toString()); return; }
-        String result = load(getFilesDir().getPath(), simHz);
+        String result = load(getFilesDir().getPath(), simHz, 0);
         if (result.startsWith("!")) new AlertDialog.Builder(this).setTitle("Engine failed to load").setMessage(result.substring(1)).show();
         else { name = result; if (dash != null) for (float[] f : dash.peak) f[0] = f[1] = 0; }
     }
@@ -104,12 +110,12 @@ public class MainActivity extends Activity {
         start();
     }
     @Override protected void onPause() {
-        throttle = clutch = 0;
+        throttle = clutch = brake = 0;
         starter = false;
         stop();
         super.onPause();
     }
-    void send() { controls(ignition, starter, throttle, clutch, dyno ? dynoRpm : 0, gear); }
+    void send() { controls(ignition, starter, throttle, clutch, dyno ? dynoRpm : 0, gear, brake); }
 
     void find(File dir, String prefix, List<String> found) {
         File[] files = dir.listFiles();
@@ -126,6 +132,7 @@ public class MainActivity extends Activity {
                 List<String> found = new ArrayList<>();
                 find(new File(getFilesDir(), "assets/engines"), "engines/", found);
                 Collections.sort(found);
+                Collections.addAll(found, "rotary:2", "rotary:3", "rotary:4");
                 String[] list = found.toArray(new String[0]);
                 new AlertDialog.Builder(this).setItems(list, (x, k) -> select(list[k])).show();
             } else if (i == 1) {
@@ -184,11 +191,18 @@ public class MainActivity extends Activity {
         float scale = 1, left, top;
         final float[][] history = new float[3][160];
         final float[][] peak = new float[32][2], peakAt = new float[32][2];
-        Dash() { super(MainActivity.this); p.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)); }
+        Dash() { super(MainActivity.this);
+            Typeface face = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD);
+            try { face = Typeface.createFromAsset(getAssets(), "GNF.ttf"); } catch (RuntimeException optional) {}
+            p.setTypeface(face);
+        }
 
         Paint fill(int color) { p.setStyle(Paint.Style.FILL); p.setColor(color); return p; }
         void text(Canvas c, String s, float x, float y, float size, int color) {
-            fill(color).setTextSize(size); p.setTextAlign(Paint.Align.CENTER); c.drawText(s, x, y, p);
+            fill(color).setTextSize(size); p.setTextAlign(Paint.Align.CENTER);
+            p.setTextScaleX(1);
+            if (p.measureText(s) > 390) p.setTextScaleX(390 / p.measureText(s));
+            c.drawText(s, x, y, p);
         }
         void line(Canvas c, float x, float y, float x2, float y2, float w, int color) {
             fill(color).setStrokeWidth(w); c.drawLine(x, y, x2, y2, p);
@@ -204,6 +218,12 @@ public class MainActivity extends Activity {
                 double a = Math.toRadians(135 + 6.75 * i);
                 float cs = (float) Math.cos(a), sn = (float) Math.sin(a), in = r - (i % 5 == 0 ? 12 : 6);
                 line(c, x + in * cs, y + in * sn, x + r * cs, y + r * sn, 2, i / 40f >= red ? RED : Color.WHITE);
+            }
+            p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(4);
+            float o = r + 6;
+            if (red <= 1) {
+                p.setColor(ORANGE); c.drawArc(x - o, y - o, x + o, y + o, 135 + 270 * red * 0.85f, 270 * red * 0.15f, false, p);
+                p.setColor(RED); c.drawArc(x - o, y - o, x + o, y + o, 135 + 270 * red, 270 * (1 - red), false, p);
             }
             double a = Math.toRadians(135 + 270 * Math.max(0, Math.min(1, (value - min) / (max - min))));
             line(c, x, y, x + (r - 14) * (float) Math.cos(a), y + (r - 14) * (float) Math.sin(a), 5, RED);
@@ -301,6 +321,47 @@ public class MainActivity extends Activity {
             if (layers > 1) text(c, "LAYER " + (layer % layers + 1) + "/" + layers + " (TAP)", 800, 520, 18, Color.LTGRAY);
         }
 
+        // True Wankel geometry: epitrochoid housing, triangular rotor turning at a third of shaft speed
+        void rotary(Canvas c, int count) {
+            float step = (float) ((live[13] - lastCycle + 4 * Math.PI) % (4 * Math.PI));
+            lastCycle = live[13];
+            if (live[0] > 0) shaft = (float) ((shaft + step) % (6 * Math.PI));
+            int which = layer % count;
+            float R = 190, E = 27;
+            c.save();
+            c.translate(800, 265);
+            c.rotate(90);
+            Path housing = new Path();
+            for (int i = 0; i <= 120; i++) {
+                double t = i * Math.PI / 60;
+                float x = (float) (E * Math.cos(3 * t) + R * Math.cos(t)), y = (float) (E * Math.sin(3 * t) + R * Math.sin(t));
+                if (i == 0) housing.moveTo(x, y); else housing.lineTo(x, y);
+            }
+            boolean firing = live[24 + 24 * which] > 2000 || live[36 + 24 * which] > 2000;
+            c.drawPath(housing, fill(firing ? ORANGE : 0xff303234));
+            float cx = E * (float) Math.cos(shaft), cy = E * (float) Math.sin(shaft);
+            float[] vx = new float[3], vy = new float[3];
+            for (int k = 0; k < 3; k++) {
+                double t = shaft / 3 + k * 2 * Math.PI / 3;
+                vx[k] = cx + R * (float) Math.cos(t); vy[k] = cy + R * (float) Math.sin(t);
+            }
+            Path rotor = new Path();
+            rotor.moveTo(vx[0], vy[0]);
+            for (int k = 0; k < 3; k++) {
+                int m = (k + 1) % 3;
+                float mx = (vx[k] + vx[m]) / 2, my = (vy[k] + vy[m]) / 2;
+                rotor.quadTo(mx + (mx - cx) * 0.75f, my + (my - cy) * 0.75f, vx[m], vy[m]);
+            }
+            c.drawPath(rotor, fill(Color.WHITE));
+            fill(0xffbbbbbb); c.drawCircle(cx, cy, 3 * E, p);
+            fill(BG); c.drawCircle(cx, cy, 2.5f * E, p);
+            fill(0xff999999); c.drawCircle(0, 0, 2 * E, p);
+            fill(0xff666666); c.drawCircle(cx, cy, E * 0.8f, p);
+            p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(12); p.setColor(0xffbbbbbb); c.drawPath(housing, p);
+            c.restore();
+            text(c, "ROTOR " + (which + 1) + "/" + count + " (TAP)", 800, 520, 18, Color.LTGRAY);
+        }
+
         @Override protected void onDraw(Canvas c) {
             state(live);
             scale = Math.min(getWidth() / 1600f, getHeight() / 900f);
@@ -314,7 +375,7 @@ public class MainActivity extends Activity {
             float rpm = live[0], red = Math.max(1000, live[4]), top10 = (float) Math.ceil(red / 1000 + 1) * 1000;
             float theory = live[5] * rpm / 120 / 24.47f / 0.001195f;
             panel(c, 0, 0, 400, 90, name);
-            text(c, n + " CYL -- " + String.format("%.2f L  %d CC", live[5], Math.round(live[5] * 1000)), 200, 66, 22, Color.LTGRAY);
+            text(c, rotors() > 0 ? String.format("%.1f L  %d CC", rotors() * 0.654f * 2, rotors() * 1308) : n + " CYL -- " + String.format("%.2f L", live[5]), 200, 66, 22, Color.LTGRAY);
             gauge(c, 0, 90, 133, 170, "TORQUE", live[7], 0, 800, "", 2);
             gauge(c, 133, 90, 133, 170, "HP", live[8], 0, 800, "", 2);
             gauge(c, 266, 90, 134, 170, "AIR SCFM", live[12], 0, 1200, "", 2);
@@ -328,12 +389,13 @@ public class MainActivity extends Activity {
             text(c, String.format("%.3f GAL", live[11] / 3.785f), 200, 530, 16, Color.LTGRAY);
             panel(c, 266, 430, 134, 130, "IGNITION");
             for (int k = 0; k < n; k++) {
-                fill(live[24 + 12 * k] > 2000 ? YELLOW : 0xff333333);
-                c.drawCircle(282 + 20 * (k % 6), 470 + 17 * (k / 6), 8, p);
+                fill(live[24 + 12 * k] > 2000 ? ORANGE : 0xff25272a);
+                float bx = 272 + 31 * (k % 4), by = 462 + (n > 16 ? 12 : 24) * (k / 4);
+                c.drawRect(bx, by, bx + 27, by + (n > 16 ? 10 : 20), p);
             }
 
             panel(c, 400, 0, 800, 530, "");
-            engine(c, n);
+            if (rotors() > 0) rotary(c, rotors()); else engine(c, n);
             for (int i = 0; i < 3; i++) System.arraycopy(history[i], 1, history[i], 0, history[i].length - 1);
             history[0][159] = live[24];
             history[1][159] = Math.max(live[22], live[23]);
@@ -356,7 +418,8 @@ public class MainActivity extends Activity {
                 panel(c, 400 + i * 800 / 6f, 700, 800 / 6f, 200, "");
                 text(c, names[i], 400 + (i + 0.5f) * 800 / 6, 810, 28, lit ? RED : Color.WHITE);
             }
-            pedal(c, 0, 560, 400, "CLUTCH", clutch, Math.round(clutch * 100) + "%");
+            pedal(c, 0, 560, 200, "CLUTCH", clutch, Math.round(clutch * 100) + "%");
+            pedal(c, 200, 560, 200, "BRAKE", brake, Math.round(brake * 100) + "%");
             pedal(c, 1200, 480, 200, "DYNO SPEED", dynoRpm / 10000, Math.round(dynoRpm) + " rpm" + (dyno ? "" : " (off)"));
             pedal(c, 1400, 480, 200, "THROTTLE", throttle, Math.round(throttle * 100) + "%");
             postInvalidateOnAnimation();
@@ -369,13 +432,14 @@ public class MainActivity extends Activity {
 
         @Override public boolean onTouchEvent(MotionEvent e) {
             int action = e.getActionMasked();
-            throttle = clutch = 0;
+            throttle = clutch = brake = 0;
             starter = false;
             for (int i = 0; i < e.getPointerCount(); i++) {
                 if (action == MotionEvent.ACTION_CANCEL || (i == e.getActionIndex()
                         && (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP))) continue;
                 float x = (e.getX(i) - left) / scale, y = (e.getY(i) - top) / scale;
-                if (x < 400 && y > 560) clutch = Math.max(0, Math.min(1, (870 - y) / 260));
+                if (x < 200 && y > 560) clutch = Math.max(0, Math.min(1, (870 - y) / 260));
+                else if (x < 400 && y > 560) brake = Math.max(0, Math.min(1, (870 - y) / 260));
                 else if (x >= 1400 && y > 480) throttle = Math.max(0, Math.min(1, (870 - y) / 340));
                 else if (x >= 1200 && x < 1400 && y > 480) dynoRpm = 500 + 9500 * Math.max(0, Math.min(1, (870 - y) / 340));
                 else if (y >= 700 && x >= 533 && x < 667) starter = true;

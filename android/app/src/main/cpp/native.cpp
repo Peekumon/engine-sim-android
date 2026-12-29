@@ -9,11 +9,13 @@
 #include "../../../../../scripting/include/compiler.h"  // piranha has a compiler.h too
 #include "piston_engine_simulator.h"
 #include "units.h"
+#include "rotary_host.h"
 
 struct Host { Engine *engine; Vehicle *vehicle; Transmission *transmission; PistonEngineSimulator *sim; };
 static Host *host;
 static std::atomic<bool> running{false}, ignition{false}, starter{false};
-static std::atomic<float> throttle{0}, clutch{0};
+static std::atomic<float> throttle{0}, clutch{0}, brake{0};
+static double rolling = 0;
 static std::atomic<int> gear{-1}, dynoRpm{0};
 static std::thread simThread;
 static std::shared_ptr<oboe::AudioStream> stream;
@@ -54,6 +56,7 @@ static void loop() {
             host->sim->m_dyno.m_enabled = dynoRpm > 0;
             host->sim->m_dyno.m_hold = true;
             host->sim->m_dyno.m_rotationSpeed = units::rpm(dynoRpm);
+            host->vehicle->setRollingResistance(rolling + 12000 * brake);
             host->sim->startFrame(1 / 60.0);
             while (host->sim->simulateStep()) {}
             host->sim->endFrame();
@@ -68,11 +71,21 @@ static void loop() {
 #define JNI(ret, name) extern "C" JNIEXPORT ret JNICALL Java_com_enginesim_MainActivity_##name
 
 // dir holds assets/ and es/. Returns the engine name, or "!" plus the compiler's errors.
-JNI(jstring, load)(JNIEnv *env, jobject, jstring jdir, jint simHz) {
+JNI(jstring, load)(JNIEnv *env, jobject, jstring jdir, jint simHz, jint rotors) {
     const char *c = env->GetStringUTFChars(jdir, nullptr);
     std::string dir = c;
     env->ReleaseStringUTFChars(jdir, c);
     chdir((dir + "/assets").c_str());
+    if (rotors > 0) {
+        float cfg[7] = {(float)rotors * 2, 96, 90, 150, 9000, 75, 8};
+        auto *r = new EngineHost;
+        std::vector<int16_t> ir = wav(dir + "/assets/sound-library/smooth/smooth_39.wav");
+        if (ir.empty()) ir = {32767};
+        r->load(ir, simHz, cfg);
+        rolling = r->vehicle->getRollingResistance();
+        host = new Host{r->engine, r->vehicle, r->transmission, r->sim};
+        return env->NewStringUTF((std::to_string(rotors) + "-ROTOR").c_str());
+    }
     *es_script::Compiler::output() = es_script::Compiler::Output();
     es_script::Compiler compiler;
     compiler.initialize();
@@ -107,6 +120,7 @@ JNI(jstring, load)(JNIEnv *env, jobject, jstring jdir, jint simHz) {
         if (d.empty()) d = {32767};
         sim->synthesizer().initializeImpulseResponse(d.data(), (unsigned)d.size(), r->getVolume(), i);
     }
+    rolling = out.vehicle->getRollingResistance();
     host = new Host{out.engine, out.vehicle, out.transmission, sim};  // old engine stays allocated
     return env->NewStringUTF(out.engine->getName().c_str());
 }
@@ -128,7 +142,8 @@ JNI(void, stop)(JNIEnv *, jobject) {
     simThread.join();
     host->sim->endAudioRenderingThread();
 }
-JNI(void, controls)(JNIEnv *, jobject, jboolean ign, jboolean start, jfloat t, jfloat cl, jfloat br, jint g) {
+JNI(void, controls)(JNIEnv *, jobject, jboolean ign, jboolean start, jfloat t, jfloat cl, jfloat br, jint g, jfloat foot) {
+    brake = foot;
     ignition = ign; starter = start; throttle = t; clutch = cl; dynoRpm = (int)br; gear = g;
 }
 // header of 16 values, then 12 per cylinder
