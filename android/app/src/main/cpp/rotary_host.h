@@ -28,9 +28,10 @@ struct EngineHost {
         auto *throttle = new DirectThrottleLinkage;
         throttle->initialize({2.0});
         Engine::Parameters ep;
-        ep.cylinderBanks = 1; const int n = (int)c[0]; ep.cylinderCount = n; ep.crankshaftCount = 1;
+        ep.cylinderBanks = 1; const int n = (int)c[0];
+        const double k = c[7]; ep.cylinderCount = n; ep.crankshaftCount = 1;
         ep.exhaustSystemCount = 1; ep.intakeCount = 1; ep.name = "I4";
-        ep.starterTorque = units::torque(150, units::ft_lb);
+        ep.starterTorque = units::torque(150 * k, units::ft_lb);
         ep.redline = units::rpm(c[4]); ep.throttle = throttle;
         ep.initialSimulationFrequency = simHz; ep.initialHighFrequencyGain = 0.01;
         ep.initialNoise = 1.0; ep.initialJitter = 0.5;
@@ -40,9 +41,9 @@ struct EngineHost {
         const double rodLen = units::distance(c[3], units::mm), comp = units::distance(32, units::mm);
         Crankshaft *crank = engine->getCrankshaft(0);
         Crankshaft::Parameters cp{};
-        cp.mass = units::mass(15, units::kg); cp.flywheelMass = units::mass(c[6], units::kg);
-        cp.momentOfInertia = 0.2; cp.crankThrow = stroke / 2; cp.tdc = pi / 2;
-        cp.frictionTorque = units::torque(8, units::ft_lb); cp.rodJournals = n;
+        cp.mass = units::mass(15 * k, units::kg); cp.flywheelMass = units::mass(c[6], units::kg);
+        cp.momentOfInertia = 0.2 * std::max(k, 0.15); cp.crankThrow = stroke / 2; cp.tdc = pi / 2;
+        cp.frictionTorque = units::torque(8 * k, units::ft_lb); cp.rodJournals = n;
         crank->initialize(cp);
         double firing[8];
         for (int k = 0; k < n; ++k) firing[k] = k * 4 * pi / n;
@@ -59,11 +60,11 @@ struct EngineHost {
             ConnectingRod *rod = engine->getConnectingRod(i);
             Piston::Parameters pp{};
             pp.Rod = rod; pp.Bank = bank; pp.CylinderIndex = i;
-            pp.CompressionHeight = comp; pp.mass = units::mass(400, units::g);
-            pp.BlowbyFlowCoefficient = GasSystem::k_28inH2O(0.1);
+            pp.CompressionHeight = comp; pp.mass = units::mass(400 * k, units::g);
+            pp.BlowbyFlowCoefficient = GasSystem::k_28inH2O(0.1 * k);
             piston->initialize(pp);
             ConnectingRod::Parameters rp;
-            rp.mass = units::mass(535, units::g); rp.momentOfInertia = 0.0016;
+            rp.mass = units::mass(535 * k, units::g); rp.momentOfInertia = 0.0016 * k;
             rp.length = rodLen; rp.piston = piston; rp.crankshaft = crank; rp.journal = i;
             rod->initialize(rp);
         }
@@ -86,11 +87,11 @@ struct EngineHost {
         auto *valves = new StandardValvetrain;
         valves->initialize({cams[0], cams[1]});
 
-        auto port = [](double scale) {
+        auto port = [k](double scale) {
             const double cfm[] = {0, 58, 103, 156, 214, 249, 268, 280, 280, 281};
             Points p;
             for (int i = 0; i < 10; ++i)
-                p.push_back({units::distance(i * 50, units::thou), GasSystem::k_28inH2O(cfm[i] * scale)});
+                p.push_back({units::distance(i * 50, units::thou), GasSystem::k_28inH2O(cfm[i] * scale * k)});
             return curve(p, units::distance(50, units::thou));
         };
         CylinderHead *head = engine->getHead(0);
@@ -98,17 +99,17 @@ struct EngineHost {
         hp.Bank = bank; hp.Valvetrain = valves;
         hp.IntakePortFlow = port(1.0); hp.ExhaustPortFlow = port(0.75);
         hp.CombustionChamberVolume = units::volume(c[5], units::cc);
-        hp.IntakeRunnerVolume = units::volume(150, units::cc);
-        hp.IntakeRunnerCrossSectionArea = units::area(12, units::cm2);
-        hp.ExhaustRunnerVolume = units::volume(50, units::cc);
-        hp.ExhaustRunnerCrossSectionArea = units::area(12, units::cm2);
+        hp.IntakeRunnerVolume = units::volume(150 * k, units::cc);
+        hp.IntakeRunnerCrossSectionArea = units::area(12 * k, units::cm2);
+        hp.ExhaustRunnerVolume = units::volume(50 * k, units::cc);
+        hp.ExhaustRunnerCrossSectionArea = units::area(12 * k, units::cm2);
         head->initialize(hp);
 
         Intake *intake = engine->getIntake(0);
         Intake::Parameters ip{};
-        ip.volume = units::volume(1.3, units::L); ip.CrossSectionArea = units::area(20, units::cm2);
-        ip.InputFlowK = GasSystem::k_carb(500); ip.IdleFlowK = 0;
-        ip.RunnerFlowRate = GasSystem::k_carb(200); ip.IdleThrottlePlatePosition = 0.995;
+        ip.volume = units::volume(1.3 * k, units::L); ip.CrossSectionArea = units::area(20 * k, units::cm2);
+        ip.InputFlowK = GasSystem::k_carb(500 * k); ip.IdleFlowK = 0;
+        ip.RunnerFlowRate = GasSystem::k_carb(200 * k); ip.IdleThrottlePlatePosition = 0.995;
         ip.MolecularAfr = 15.0; ip.RunnerLength = units::distance(10, units::inch); ip.VelocityDecay = 0.5;
         intake->initialize(ip);
 
@@ -117,9 +118,9 @@ struct EngineHost {
         ExhaustSystem *ex = engine->getExhaustSystem(0);
         ExhaustSystem::Parameters xp{};
         xp.length = units::distance(72, units::inch);
-        xp.collectorCrossSectionArea = units::area(20, units::cm2);
-        xp.outletFlowRate = GasSystem::k_carb(500); xp.primaryTubeLength = units::distance(20, units::inch);
-        xp.primaryFlowRate = GasSystem::k_carb(200); xp.velocityDecay = 0.5;
+        xp.collectorCrossSectionArea = units::area(20 * k, units::cm2);
+        xp.outletFlowRate = GasSystem::k_carb(500 * k); xp.primaryTubeLength = units::distance(20, units::inch);
+        xp.primaryFlowRate = GasSystem::k_carb(200 * k); xp.velocityDecay = 0.5;
         xp.audioVolume = 1.0; xp.impulseResponse = impulse;
         ex->initialize(xp);
         for (int i = 0; i < n; ++i) {
@@ -147,9 +148,10 @@ struct EngineHost {
         for (int i = 0; i < n; ++i) { cc.Piston = engine->getPiston(i); engine->getChamber(i)->initialize(cc); }
         engine->calculateDisplacement();
 
-        vehicle->initialize({units::mass(1200, units::kg), 0.3, 2.0, 3.4, 0.3, 200});
-        static const double gears[] = {3.6, 2.1, 1.4, 1.0, 0.8};
-        transmission->initialize({5, gears, units::torque(300, units::ft_lb)});
+        vehicle->initialize({c[8], c[9], c[10], c[11], c[12], c[13]});
+        double *gears = new double[8];
+        for (int i = 0; i < 8; ++i) gears[i] = c[16 + i];
+        transmission->initialize({(int)c[15], gears, c[14]});
 
         Simulator::Parameters sp;
         sp.systemType = Simulator::SystemType::NsvOptimized;

@@ -17,7 +17,7 @@ import java.util.regex.*;
 
 public class MainActivity extends Activity {
     static { System.loadLibrary("enginesim"); }
-    native String load(String dir, int simHz, int rotors);
+    native String load(String dir, int simHz, int rotors, float[] spec);
     native void start();
     native void stop();
     native void controls(boolean ignition, boolean starter, float throttle, float clutch, float dynoSpeed, int gear, float brake);
@@ -62,10 +62,80 @@ public class MainActivity extends Activity {
     void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); }
 
     // The native side compiles assets/main.mr, the same entry point as the desktop app
-    int rotors() { return engine.startsWith("rotary:") ? engine.charAt(7) - '0' : 0; }
+    int rotorCount;
+    int rotors() { return rotorCount; }
+
+    static float unit(String u) {
+        switch (u) {
+            case "cm": return 0.01f;
+            case "mm": return 0.001f;
+            case "inch": return 0.0254f;
+            case "lb": return 0.4536f;
+            case "lb_ft": return 1.356f;
+            default: return 1;
+        }
+    }
+    static float number(String src, String key, float fallback) {
+        Matcher m = Pattern.compile("\\b" + key + "\\s*[:(]\\s*([0-9.]+)\\s*(?:\\*\\s*units\\.(\\w+))?").matcher(src);
+        if (m.find()) return Float.parseFloat(m.group(1)) * (m.group(2) == null ? 1 : unit(m.group(2)));
+        Matcher ref = Pattern.compile("\\b" + key + "\\s*[:(]\\s*([A-Za-z_]\\w*)\\s*[,)\\n]").matcher(src);
+        while (ref.find())
+            if (!key.endsWith(ref.group(1))) return number(src, "label\\s+" + ref.group(1), fallback);
+        return fallback;
+    }
+    // {cylinders, bore, stroke, rod, redline, chamber cc, flywheel, scale, vehicle x6, clutch Nm, gears, ratio x8, brake N}
+    static float[] rotarySpec(int rotors, float cc, float redline, String src) {
+        float side = (float) Math.cbrt(4 * cc / Math.PI) * 10, k = Math.min(1, cc / 654);
+        float mass = number(src, "label\\s+mass", 1200);
+        float[] s = {rotors * 2, side, side, side * 1.7f, redline, cc / 9, number(src, "flywheel_mass", 8), k,
+                mass, number(src, "drag_coefficient", 0.3f), 2, number(src, "diff_ratio", 3.4f),
+                number(src, "tire_radius", 0.3f), 0.01f * mass * 9.81f, number(src, "max_clutch_torque", 400),
+                5, 3.6f, 2.1f, 1.4f, 1, 0.8f, 0, 0, 0, number(src, "max_brake_force", 12000)};
+        Matcher g = Pattern.compile("add_gear\\(\\s*([0-9.]+)").matcher(src);
+        int count = 0;
+        while (count < 8 && g.find()) s[16 + count++] = Float.parseFloat(g.group(1));
+        if (count > 0) s[15] = count;
+        if (src.contains("cross_sectional_area")) {
+            Matcher a = Pattern.compile("cross_sectional_area\\s*:\\s*\\(([0-9.]+)\\s*\\*\\s*units.mm\\)\\s*\\*\\s*\\(([0-9.]+)").matcher(src);
+            if (a.find()) s[10] = Float.parseFloat(a.group(1)) * Float.parseFloat(a.group(2)) / 1e6f;
+        }
+        return s;
+    }
+    // The script's text plus any files it imports from its own folder
+    static String source(File f, Set<String> seen) {
+        if (!f.isFile() || !seen.add(f.getPath())) return "";
+        try (InputStream in = new FileInputStream(f)) {
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            copy(in, bytes);
+            String src = bytes.toString("UTF-8").replaceAll("//.*", "");
+            StringBuilder all = new StringBuilder(src);
+            Matcher m = Pattern.compile("import\\s+\"([^\"]+)\"").matcher(src);
+            while (m.find()) all.append('\n').append(source(new File(f.getParentFile(), m.group(1)), seen));
+            return all.toString();
+        } catch (IOException e) { return ""; }
+    }
+    // Scripts written for the closed-source rotary nodes: read their specs and run them on our rotor model
+    boolean loadRotary() {
+        rotorCount = 0;
+        if (engine.startsWith("rotary:")) {
+            rotorCount = engine.charAt(7) - '0';
+            name = load(getFilesDir().getPath(), simHz, rotorCount, rotarySpec(rotorCount, 654, 9000, ""));
+            return true;
+        }
+        String src = source(new File(getFilesDir(), "assets/" + engine), new HashSet<>());
+        if (!src.contains("wankel_engine")) return false;
+        int count = 0;
+        for (Matcher m = Pattern.compile("add_rotor\\s*\\(").matcher(src); m.find(); ) count++;
+        rotorCount = Math.max(1, Math.min(4, count));
+        // chamber volume = 3 * sqrt(3) * eccentricity * radius * depth
+        float cc = 5.196f * number(src, "stroke", 2 * number(src, "throw", 0.015f)) / 2 * number(src, "radius", 0.105f) * number(src, "depth", 0.08f) * 1e6f;
+        load(getFilesDir().getPath(), simHz, rotorCount, rotarySpec(rotorCount, cc, number(src, "redline", 9000), src));
+        Matcher m = Pattern.compile("name\\s*:\\s*\"([^\"]*)\"").matcher(src);
+        name = m.find() ? m.group(1) : rotorCount + "-ROTOR";
+        return true;
+    }
     void loadEngine() {
-        if (rotors() > 0) {
-            name = load(getFilesDir().getPath(), simHz, rotors());
+        if (loadRotary()) {
             if (dash != null) for (float[] f : dash.peak) f[0] = f[1] = 0;
             return;
         }
@@ -75,7 +145,7 @@ public class MainActivity extends Activity {
         try (OutputStream out = new FileOutputStream(new File(getFilesDir(), "assets/main.mr"))) {
             out.write(main.getBytes("UTF-8"));
         } catch (IOException e) { toast(e.toString()); return; }
-        String result = load(getFilesDir().getPath(), simHz, 0);
+        String result = load(getFilesDir().getPath(), simHz, 0, null);
         if (result.startsWith("!")) new AlertDialog.Builder(this).setTitle("Engine failed to load").setMessage(result.substring(1)).show();
         else { name = result; if (dash != null) for (float[] f : dash.peak) f[0] = f[1] = 0; }
     }
@@ -375,7 +445,7 @@ public class MainActivity extends Activity {
             float rpm = live[0], red = Math.max(1000, live[4]), top10 = (float) Math.ceil(red / 1000 + 1) * 1000;
             float theory = live[5] * rpm / 120 / 24.47f / 0.001195f;
             panel(c, 0, 0, 400, 90, name);
-            text(c, rotors() > 0 ? String.format("%.1f L  %d CC", rotors() * 0.654f * 2, rotors() * 1308) : n + " CYL -- " + String.format("%.2f L", live[5]), 200, 66, 22, Color.LTGRAY);
+            text(c, rotors() > 0 ? String.format("%d CC  %d ROTOR", Math.round(live[5] * 500), rotors()) : n + " CYL -- " + String.format("%.2f L", live[5]), 200, 66, 22, Color.LTGRAY);
             gauge(c, 0, 90, 133, 170, "TORQUE", live[7], 0, 800, "", 2);
             gauge(c, 133, 90, 133, 170, "HP", live[8], 0, 800, "", 2);
             gauge(c, 266, 90, 134, 170, "AIR SCFM", live[12], 0, 1200, "", 2);

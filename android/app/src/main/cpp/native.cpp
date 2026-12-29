@@ -15,7 +15,7 @@ struct Host { Engine *engine; Vehicle *vehicle; Transmission *transmission; Pist
 static Host *host;
 static std::atomic<bool> running{false}, ignition{false}, starter{false};
 static std::atomic<float> throttle{0}, clutch{0}, brake{0};
-static double rolling = 0;
+static double rolling = 0, brakeForce = 12000;
 static std::atomic<int> gear{-1}, dynoRpm{0};
 static std::thread simThread;
 static std::shared_ptr<oboe::AudioStream> stream;
@@ -56,7 +56,7 @@ static void loop() {
             host->sim->m_dyno.m_enabled = dynoRpm > 0;
             host->sim->m_dyno.m_hold = true;
             host->sim->m_dyno.m_rotationSpeed = units::rpm(dynoRpm);
-            host->vehicle->setRollingResistance(rolling + 12000 * brake);
+            host->vehicle->setRollingResistance(rolling + brakeForce * brake);
             host->sim->startFrame(1 / 60.0);
             while (host->sim->simulateStep()) {}
             host->sim->endFrame();
@@ -71,18 +71,20 @@ static void loop() {
 #define JNI(ret, name) extern "C" JNIEXPORT ret JNICALL Java_com_enginesim_MainActivity_##name
 
 // dir holds assets/ and es/. Returns the engine name, or "!" plus the compiler's errors.
-JNI(jstring, load)(JNIEnv *env, jobject, jstring jdir, jint simHz, jint rotors) {
+JNI(jstring, load)(JNIEnv *env, jobject, jstring jdir, jint simHz, jint rotors, jfloatArray spec) {
     const char *c = env->GetStringUTFChars(jdir, nullptr);
     std::string dir = c;
     env->ReleaseStringUTFChars(jdir, c);
     chdir((dir + "/assets").c_str());
     if (rotors > 0) {
-        float cfg[7] = {(float)rotors * 2, 96, 90, 150, 9000, 75, 8};
+        float cfg[24] = {};
+        env->GetFloatArrayRegion(spec, 0, 24, cfg);
         auto *r = new EngineHost;
         std::vector<int16_t> ir = wav(dir + "/assets/sound-library/smooth/smooth_39.wav");
         if (ir.empty()) ir = {32767};
         r->load(ir, simHz, cfg);
         rolling = r->vehicle->getRollingResistance();
+        brakeForce = env->GetArrayLength(spec) > 24 ? [&] { float b; env->GetFloatArrayRegion(spec, 24, 1, &b); return (double)b; }() : 12000;
         host = new Host{r->engine, r->vehicle, r->transmission, r->sim};
         return env->NewStringUTF((std::to_string(rotors) + "-ROTOR").c_str());
     }
@@ -120,6 +122,7 @@ JNI(jstring, load)(JNIEnv *env, jobject, jstring jdir, jint simHz, jint rotors) 
         if (d.empty()) d = {32767};
         sim->synthesizer().initializeImpulseResponse(d.data(), (unsigned)d.size(), r->getVolume(), i);
     }
+    brakeForce = 12000;
     rolling = out.vehicle->getRollingResistance();
     host = new Host{out.engine, out.vehicle, out.transmission, sim};  // old engine stays allocated
     return env->NewStringUTF(out.engine->getName().c_str());
