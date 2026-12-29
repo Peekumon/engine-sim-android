@@ -2,14 +2,17 @@
 
 An experimental Android port of [engine-sim](https://github.com/ange-yaghi/engine-sim) by Ange Yaghi, a real-time combustion engine simulator that generates engine sound.
 
-<img width="2460" height="1080" alt="20808" src="https://github.com/user-attachments/assets/fea34247-f7df-451f-b57b-54d0f81e552e" />
-
 ## Features
 
 - Real-time engine simulation with audio (Oboe)
 - Tachometer, speedometer, gear indicator and animated pistons
-- Gas, brake and clutch pedals, 5 gears, ignition and starter
-- Custom engines from Mr files just like the original
+- Gas, brake and clutch pedals, ignition and starter
+- Custom engines from .mr files just like the original
+
+## Rotary Engines
+- As the original engine-sim became closed source before the implementation of rotary engines, I couldn't get my hands on the code.
+- The game has rotary engine support even with custom engines import.
+- The visuals and mainly the sounds needs some finishing touches.
 
 ## How to drive
 
@@ -21,7 +24,7 @@ Slide higher on a pedal to press it harder.
 
 ## Custom engines
 
-Tap **LOAD** and choose a mr file. All fields are required, and out-of-range values are clamped.
+Tap **MENU** and choose a mr file. All fields are required, and out-of-range values are clamped.
 
 ## Build from source
 
@@ -36,7 +39,6 @@ The APK is written to `android/app/build/outputs/apk/debug/`.
 
 ## Limitations
 - The interface is much simpler than the desktop version.
-- Buggy visual representation of engines of types other than inline.
 - Might get laggier on some phones as cylinder count goes up.
 - Not a complete port as some feature are still to be implemented.
 
