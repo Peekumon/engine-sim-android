@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include <jni.h>
 #include <oboe/Oboe.h>
 #include <atomic>
@@ -15,6 +16,7 @@ struct Host { Engine *engine; Vehicle *vehicle; Transmission *transmission; Pist
 static Host *host;
 static std::atomic<bool> running{false}, ignition{false}, starter{false};
 static std::atomic<float> throttle{0}, clutch{0}, brake{0};
+static std::atomic<bool> rotaryIdle{false};
 static double rolling = 0, brakeForce = 12000;
 static std::atomic<int> gear{-1}, dynoRpm{0};
 static std::thread simThread;
@@ -62,7 +64,9 @@ static void loop() {
     while (running) {
         {
             std::lock_guard<std::mutex> lock(frame);
-            host->engine->getIgnitionModule()->m_enabled = ignition;
+            // brap: at a rotary's closed-throttle idle, exhaust carried over spoils some charges
+            const bool misfire = rotaryIdle && !starter && throttle < 0.08f && host->engine->getRpm() < 2500 && std::rand() % 4 == 0;
+            host->engine->getIgnitionModule()->m_enabled = ignition && !misfire;
             host->sim->m_starterMotor.m_enabled = starter;
             host->engine->setSpeedControl(throttle);
             host->transmission->setClutchPressure(1 - clutch);
@@ -90,6 +94,7 @@ JNI(jstring, load)(JNIEnv *env, jobject, jstring jdir, jint simHz, jint rotors, 
     std::string dir = c;
     env->ReleaseStringUTFChars(jdir, c);
     chdir((dir + "/assets").c_str());
+    rotaryIdle = rotors > 0;
     if (rotors > 0) {
         float cfg[24] = {};
         env->GetFloatArrayRegion(spec, 0, 24, cfg);

@@ -75,14 +75,14 @@ struct EngineHost {
             lobe->initialize(101, units::angle(2.0, units::deg));
             for (int i = -50; i <= 50; ++i) {
                 double x = i / 50.0, k = std::cos(x * pi / 2);
-                lobe->addSample(x * units::angle(65, units::deg), units::distance(380, units::thou) * k * k);
+                lobe->addSample(x * units::angle(72, units::deg), units::distance(380, units::thou) * k * k);
             }
             cams[c] = new Camshaft;
             Camshaft::Parameters p;
             p.lobes = n; p.crankshaft = crank; p.lobeProfile = lobe;
             cams[c]->initialize(p);
             for (int i = 0; i < n; ++i)
-                cams[c]->setLobeCenterline(i, 2 * pi + (c == 0 ? 1 : -1) * units::angle(110, units::deg) + firing[i]);
+                cams[c]->setLobeCenterline(i, 2 * pi + (c == 0 ? 1 : -1) * units::angle(106, units::deg) + firing[i]);
         }
         auto *valves = new StandardValvetrain;
         valves->initialize({cams[0], cams[1]});
