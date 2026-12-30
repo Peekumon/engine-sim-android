@@ -21,17 +21,31 @@ static std::thread simThread;
 static std::shared_ptr<oboe::AudioStream> stream;
 static std::mutex frame;
 
+// Mono 16-bit samples from a 16/24/32-bit PCM or float WAV (first channel)
 static std::vector<int16_t> wav(const std::string &path) {
     std::ifstream f(path, std::ios::binary);
     char id[4]; uint32_t size = 0;
+    uint16_t fmt[8] = {1, 1, 0, 0, 0, 0, 2, 16};  // format, channels, rate(2), bytes/s(2), frame size, bits
     f.seekg(12);
     while (f.read(id, 4) && f.read((char *)&size, 4)) {
-        if (std::string(id, 4) == "data") {
-            std::vector<int16_t> d(size / 2);
-            f.read((char *)d.data(), d.size() * 2);
+        const std::string tag(id, 4);
+        const std::streamoff next = (std::streamoff)f.tellg() + size + (size & 1);
+        if (tag == "fmt ") f.read((char *)fmt, std::min<uint32_t>(size, 16));
+        if (tag == "data") {
+            const int frameSize = fmt[6], bytes = fmt[7] / 8;
+            if (frameSize < 1 || bytes < 2 || bytes > 4) return {};
+            std::vector<int16_t> d(std::min<uint32_t>(size / frameSize, 100000));
+            std::vector<char> frame(frameSize);
+            for (auto &out : d) {
+                if (!f.read(frame.data(), frameSize)) break;
+                if (bytes == 4 && fmt[0] != 1) {
+                    float x; memcpy(&x, frame.data(), 4);
+                    out = (int16_t)(std::max(-1.f, std::min(1.f, x)) * 32767);
+                } else memcpy(&out, frame.data() + bytes - 2, 2);  // top 16 bits
+            }
             return d;
         }
-        f.seekg(size + (size & 1), std::ios::cur);
+        f.seekg(next);
     }
     return {};
 }
@@ -116,16 +130,24 @@ JNI(jstring, load)(JNIEnv *env, jobject, jstring jdir, jint simHz, jint rotors, 
     audioParams.airNoise = (float)out.engine->getInitialNoise();
     audioParams.dF_F_mix = (float)out.engine->getInitialHighFrequencyGain();
     sim->synthesizer().setAudioParameters(audioParams);
+    std::string missing;
     for (int i = 0; i < out.engine->getExhaustSystemCount(); ++i) {
         ImpulseResponse *r = out.engine->getExhaustSystem(i)->getImpulseResponse();
         std::vector<int16_t> d = wav(r->getFilename());
-        if (d.empty()) d = {32767};
+        // scripts from a PC may point at folders that don't exist here: look up the file name
+        const std::string file = r->getFilename().substr(r->getFilename().find_last_of("/\\") + 1);
+        if (d.empty()) d = wav(dir + "/assets/engines/imported/" + file);
+        if (d.empty()) d = wav(dir + "/es/sound-library/" + file);
+        if (d.empty()) {
+            d = {32767};
+            if (missing.find(file) == std::string::npos) missing += "\n" + file;
+        }
         sim->synthesizer().initializeImpulseResponse(d.data(), (unsigned)d.size(), r->getVolume(), i);
     }
     brakeForce = 12000;
     rolling = out.vehicle->getRollingResistance();
     host = new Host{out.engine, out.vehicle, out.transmission, sim};  // old engine stays allocated
-    return env->NewStringUTF(out.engine->getName().c_str());
+    return env->NewStringUTF((out.engine->getName() + missing).c_str());
 }
 JNI(void, start)(JNIEnv *, jobject) {
     if (running || !host) return;

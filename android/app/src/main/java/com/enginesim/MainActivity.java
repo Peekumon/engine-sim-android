@@ -85,7 +85,7 @@ public class MainActivity extends Activity {
     }
     // {cylinders, bore, stroke, rod, redline, chamber cc, flywheel, scale, vehicle x6, clutch Nm, gears, ratio x8, brake N}
     static float[] rotarySpec(int rotors, float cc, float redline, String src) {
-        float side = (float) Math.cbrt(4 * cc / Math.PI) * 10, k = Math.min(1, cc / 654);
+        float side = (float) Math.cbrt(4 * cc / Math.PI) * 10, k = Math.min(1, 1.6f * cc / 654);
         float mass = number(src, "label\\s+mass", 1200);
         float[] s = {rotors * 2, side, side, side * 1.7f, redline, cc / 9, number(src, "flywheel_mass", 8), k,
                 mass, number(src, "drag_coefficient", 0.3f), 2, number(src, "diff_ratio", 3.4f),
@@ -147,7 +147,10 @@ public class MainActivity extends Activity {
         } catch (IOException e) { toast(e.toString()); return; }
         String result = load(getFilesDir().getPath(), simHz, 0, null);
         if (result.startsWith("!")) new AlertDialog.Builder(this).setTitle("Engine failed to load").setMessage(result.substring(1)).show();
-        else { name = result; if (dash != null) for (float[] f : dash.peak) f[0] = f[1] = 0; }
+        else {
+            String[] parts = result.split("\n");
+            if (parts.length > 1) toast("Sound file missing: " + parts[1] + ". Import it with MENU.");
+            name = parts[0]; if (dash != null) for (float[] f : dash.peak) f[0] = f[1] = 0; }
     }
     static String entry(File f) {
         try (InputStream in = new FileInputStream(f)) {
@@ -196,7 +199,7 @@ public class MainActivity extends Activity {
         }
     }
     void menu() {
-        String[] items = {"Choose engine", "Import .mr engine", mph ? "Use km/h" : "Use mph", "Simulation rate: " + simHz + " Hz"};
+        String[] items = {"Choose engine", "Import engine / sound files", mph ? "Use km/h" : "Use mph", "Simulation rate: " + simHz + " Hz"};
         new AlertDialog.Builder(this).setTitle("Options").setItems(items, (d, i) -> {
             if (i == 0) {
                 List<String> found = new ArrayList<>();
@@ -228,13 +231,15 @@ public class MainActivity extends Activity {
         File dir = new File(getFilesDir(), "assets/engines/imported");
         dir.mkdirs();
         String chosen = null;
+        boolean added = false;
         for (Uri uri : uris) {
             String file = "custom.mr";
             try (Cursor q = getContentResolver().query(uri, null, null, null, null)) {
                 if (q != null && q.moveToFirst()) file = q.getString(q.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME));
             }
-            file = file.replaceAll("[^A-Za-z0-9._-]", "_");
-            if (!file.endsWith(".mr")) { toast(file + " is not a .mr file (unzip archives first)"); continue; }
+            file = file.replaceAll("[\\\\/\"]", "_"); // keep the name scripts refer to
+            boolean sound = file.toLowerCase(Locale.ROOT).endsWith(".wav");
+            if (!sound && !file.endsWith(".mr")) { toast(file + " is not a .mr or .wav file (unzip archives first)"); continue; }
             try (InputStream in = getContentResolver().openInputStream(uri)) {
                 ByteArrayOutputStream bytes = new ByteArrayOutputStream();
                 copy(in, bytes);
@@ -242,9 +247,11 @@ public class MainActivity extends Activity {
                 int skip = all.length > 2 && all[0] == (byte) 0xEF && all[1] == (byte) 0xBB && all[2] == (byte) 0xBF ? 3 : 0;
                 File target = new File(dir, file);
                 try (OutputStream out = new FileOutputStream(target)) { out.write(all, skip, all.length - skip); }
-                if (entry(target) != null) chosen = "engines/imported/" + file;
+                if (sound) added = true;
+                else if (entry(target) != null) chosen = "engines/imported/" + file;
             } catch (IOException e) { toast(e.toString()); }
         }
+        if (chosen == null && added) chosen = engine; // reload so the new sound is used
         if (chosen == null) return;
         engine = chosen;
         getPreferences(0).edit().putString("mr", engine).apply();
