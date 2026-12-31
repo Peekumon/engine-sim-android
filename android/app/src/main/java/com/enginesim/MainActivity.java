@@ -223,7 +223,7 @@ public class MainActivity extends Activity {
             float cc = rotors() > 0 ? live[5] * 500 / rotors() : live[5] * 1000 / Math.max(1, live[6]);
             float rate = (float) Math.max(0.5, Math.min(2, Math.cbrt(350 / Math.max(20, cc))));
             float volume = (float) Math.max(0.3, Math.min(1, Math.sqrt(cc / 350)));
-            pool.play(popIds[0], volume, volume, 1, 0, rate * (0.96f + 0.08f * (float) Math.random()));
+            pool.play(popIds[0], volume, volume, 1, 0, rate);
             popsLeft = 0; // one bang for each relight
             // one bang per cylinder firing: at most one firing in two (or a few) pops, never together
             long firing = (long) (120000 / (Math.max(500, rpm) * Math.max(1, live[6])));
