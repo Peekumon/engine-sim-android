@@ -44,7 +44,7 @@ public class MainActivity extends Activity {
         if (android.os.Build.VERSION.SDK_INT >= 28)
             getWindow().getAttributes().layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
         pool = new SoundPool.Builder().setMaxStreams(1).build();
-        for (int i = 0; i < 6; i++)
+        for (int i = 0; i < 1; i++)
             try { popIds[i] = pool.load(getAssets().openFd("pop" + i + ".wav"), 1); } catch (IOException e) { toast(e.toString()); }
         dash = new Dash();
         setContentView(dash);
@@ -216,15 +216,15 @@ public class MainActivity extends Activity {
     void pops() {
         float rpm = live[0];
         if (!ignition && rpm > 500 && throttle > 0.1f) unburnt = Math.min(1, unburnt + throttle * 0.02f);
-        if (ignition && !wasIgnition && rpm > 500 && unburnt > 0.05f) { popsLeft = 2 + (int) (unburnt * 10); unburnt = 0; }
+        if (ignition && !wasIgnition && rpm > 500 && unburnt > 0.05f) { popsLeft = 1; unburnt = 0; }
         wasIgnition = ignition;
         if (popsLeft > 0 && rpm > 300 && System.currentTimeMillis() >= nextPop) {
             // bigger cylinders pop lower and louder; the recordings are from a 350 cc single
             float cc = rotors() > 0 ? live[5] * 500 / rotors() : live[5] * 1000 / Math.max(1, live[6]);
             float rate = (float) Math.max(0.5, Math.min(2, Math.cbrt(350 / Math.max(20, cc))));
             float volume = (float) Math.max(0.3, Math.min(1, Math.sqrt(cc / 350)));
-            pool.play(popIds[(int) (Math.random() * 6)], volume, volume, 1, 0, rate * (0.92f + 0.16f * (float) Math.random()));
-            popsLeft--;
+            pool.play(popIds[0], volume, volume, 1, 0, rate * (0.96f + 0.08f * (float) Math.random()));
+            popsLeft = 0; // one bang for each relight
             // one bang per cylinder firing: at most one firing in two (or a few) pops, never together
             long firing = (long) (120000 / (Math.max(500, rpm) * Math.max(1, live[6])));
             nextPop = System.currentTimeMillis() + Math.max(90, firing) * (1 + (int) (Math.random() * 3));
