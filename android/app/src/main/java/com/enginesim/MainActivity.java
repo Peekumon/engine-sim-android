@@ -43,8 +43,8 @@ public class MainActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (android.os.Build.VERSION.SDK_INT >= 28)
             getWindow().getAttributes().layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
-        pool = new SoundPool.Builder().setMaxStreams(1).build();
-        for (int i = 0; i < 1; i++)
+        pool = new SoundPool.Builder().setMaxStreams(16).build();
+        for (int i = 0; i < 6; i++)
             try { popIds[i] = pool.load(getAssets().openFd("pop" + i + ".wav"), 1); } catch (IOException e) { toast(e.toString()); }
         dash = new Dash();
         setContentView(dash);
@@ -75,10 +75,6 @@ public class MainActivity extends Activity {
     long launch;
     SoundPool pool;
     final int[] popIds = new int[6];
-    float unburnt;
-    int popsLeft;
-    long nextPop;
-    boolean wasIgnition;
     int rotors() { return rotorCount; }
 
     static float unit(String u) {
@@ -212,23 +208,19 @@ public class MainActivity extends Activity {
                 | View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
                 | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
     }
-    // Fuel pumped through with the ignition off collects in the exhaust and pops when it is relit
+    // One recorded pop for each cylinder, at its first firing after the ignition comes back on
     void pops() {
-        float rpm = live[0];
-        if (!ignition && rpm > 500 && throttle > 0.1f) unburnt = Math.min(1, unburnt + throttle * 0.02f);
-        if (ignition && !wasIgnition && rpm > 500 && unburnt > 0.05f) { popsLeft = 1; unburnt = 0; }
-        wasIgnition = ignition;
-        if (popsLeft > 0 && rpm > 300 && System.currentTimeMillis() >= nextPop) {
-            // bigger cylinders pop lower and louder; the recordings are from a 350 cc single
-            float cc = rotors() > 0 ? live[5] * 500 / rotors() : live[5] * 1000 / Math.max(1, live[6]);
-            float rate = (float) Math.max(0.5, Math.min(2, Math.cbrt(350 / Math.max(20, cc))));
-            float volume = (float) Math.max(0.3, Math.min(1, Math.sqrt(cc / 350)));
-            pool.play(popIds[0], volume, volume, 1, 0, rate);
-            popsLeft = 0; // one bang for each relight
-            // one bang per cylinder firing: at most one firing in two (or a few) pops, never together
-            long firing = (long) (120000 / (Math.max(500, rpm) * Math.max(1, live[6])));
-            nextPop = System.currentTimeMillis() + Math.max(90, firing) * (1 + (int) (Math.random() * 3));
-        }
+        int fired = (int) live[14] | ((int) live[15] << 16);
+        if (fired == 0) return;
+        int n = Math.max(1, (int) live[6]);
+        float cc = live[5] * 1000 / n;
+        // the recordings are of a 350: play those untouched; other sizes change pitch and loudness
+        boolean same = cc >= 325 && cc <= 375;
+        float rate = same ? 1 : (float) Math.max(0.5, Math.min(2, Math.cbrt(350 / Math.max(20, cc))));
+        float volume = same ? 1 : (float) Math.max(0.3, Math.min(1, Math.sqrt(cc / 350)));
+        for (int i = 0; i < n && i < 32; i++)
+            if ((fired >>> i & 1) != 0 && (rotors() == 0 || i % 2 == 0))
+                pool.play(popIds[(int) (Math.random() * 6)], volume, volume, 1, 0, rate);
     }
     void send() { controls(ignition, starter, throttle, clutch, dyno ? dynoRpm : 0, gear, brake); }
 

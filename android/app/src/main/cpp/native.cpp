@@ -54,6 +54,11 @@ static std::vector<int16_t> wav(const std::string &path) {
 
 static std::atomic<float> pvX[128], pvP[128];
 
+// Pops: fuel pumped through with the spark off is lit by each cylinder's first firing after relighting
+static std::atomic<uint32_t> popped{0};
+static uint32_t armed = 0;
+static bool charged = false, sparked = false;
+
 struct Audio : oboe::AudioStreamDataCallback {
     float low1 = 0, low2 = 0;
     oboe::DataCallbackResult onAudioReady(oboe::AudioStream *, void *data, int32_t n) override {
@@ -84,8 +89,17 @@ static void loop() {
             host->sim->m_dyno.m_hold = true;
             host->sim->m_dyno.m_rotationSpeed = units::rpm(dynoRpm);
             host->vehicle->setRollingResistance(rolling + brakeForce * brake);
+            const bool spark = ignition;
+            const double revs = host->engine->getRpm();
+            const int cylinders = std::min(host->engine->getCylinderCount(), 32);
+            if (!spark) { armed = 0; if (revs > 500 && throttle > 0.1f) charged = true; }
+            else if (!sparked && charged && revs > 300) { armed = cylinders >= 32 ? 0xffffffffu : (1u << cylinders) - 1; charged = false; }
+            if (revs < 100) charged = false;
+            sparked = spark;
             host->sim->startFrame(1 / 60.0);
             while (host->sim->simulateStep()) {
+                if (armed) for (int i = 0; i < cylinders; ++i)
+                    if ((armed >> i & 1u) && host->engine->getChamber(i)->isLit()) { armed &= ~(1u << i); popped |= 1u << i; }
                 double a = std::fmod(-host->engine->getCrankshaft(0)->m_body.theta, 12.5663706);
                 if (a < 0) a += 12.5663706;
                 const int bin = (int)(a / 12.5663706 * 128) & 127;
@@ -239,5 +253,7 @@ JNI(void, state)(JNIEnv *env, jobject, jfloatArray out) {
         c[9] = (float)bank->getBore(); c[10] = (float)bank->getDeckHeight();
         c[11] = (float)p->getCylinderIndex();
     }
+    const uint32_t fired = popped.exchange(0);
+    v[14] = (float)(fired & 0xffff); v[15] = (float)(fired >> 16);
     env->SetFloatArrayRegion(out, 0, 16 + 32 * 12 + 256, v);
 }
