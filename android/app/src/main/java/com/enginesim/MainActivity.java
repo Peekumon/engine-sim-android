@@ -10,6 +10,7 @@ import android.graphics.*;
 import android.os.Bundle;
 import android.view.*;
 import android.widget.Toast;
+import android.media.SoundPool;
 import java.io.*;
 import java.util.*;
 import java.util.zip.*;
@@ -30,7 +31,7 @@ public class MainActivity extends Activity {
     int layer;
     int gear = -1, page, simHz = 8000;
     String engine = "engines/atg-video-2/01_subaru_ej25_eh.mr", name = "";
-    final float[] live = new float[400];
+    final float[] live = new float[656];
     Dash dash;
 
     @Override protected void onCreate(Bundle saved) {
@@ -42,6 +43,9 @@ public class MainActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (android.os.Build.VERSION.SDK_INT >= 28)
             getWindow().getAttributes().layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        pool = new SoundPool.Builder().setMaxStreams(6).build();
+        for (int i = 0; i < 6; i++)
+            try { popIds[i] = pool.load(getAssets().openFd("pop" + i + ".wav"), 1); } catch (IOException e) { toast(e.toString()); }
         dash = new Dash();
         setContentView(dash);
     }
@@ -69,6 +73,12 @@ public class MainActivity extends Activity {
     float rotorRatio = 0.14f, topRpm, topSpeed, zeroTo100;
     boolean view3d, flames;
     long launch;
+    SoundPool pool;
+    final int[] popIds = new int[6];
+    float unburnt;
+    int popsLeft;
+    long nextPop;
+    boolean wasIgnition;
     int rotors() { return rotorCount; }
 
     static float unit(String u) {
@@ -202,6 +212,22 @@ public class MainActivity extends Activity {
                 | View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
                 | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
     }
+    // Fuel pumped through with the ignition off collects in the exhaust and pops when it is relit
+    void pops() {
+        float rpm = live[0];
+        if (!ignition && rpm > 500 && throttle > 0.1f) unburnt = Math.min(1, unburnt + throttle * 0.02f);
+        if (ignition && !wasIgnition && rpm > 500 && unburnt > 0.05f) { popsLeft = 2 + (int) (unburnt * 10); unburnt = 0; }
+        wasIgnition = ignition;
+        if (popsLeft > 0 && System.currentTimeMillis() >= nextPop) {
+            // bigger cylinders pop lower and louder; the recordings are from a 350 cc single
+            float cc = rotors() > 0 ? live[5] * 500 / rotors() : live[5] * 1000 / Math.max(1, live[6]);
+            float rate = (float) Math.max(0.5, Math.min(2, Math.cbrt(350 / Math.max(20, cc))));
+            float volume = (float) Math.max(0.3, Math.min(1, Math.sqrt(cc / 350)));
+            pool.play(popIds[(int) (Math.random() * 6)], volume, volume, 1, 0, rate * (0.92f + 0.16f * (float) Math.random()));
+            popsLeft--;
+            nextPop = System.currentTimeMillis() + 50 + (long) (Math.random() * 180);
+        }
+    }
     void send() { controls(ignition, starter, throttle, clutch, dyno ? dynoRpm : 0, gear, brake); }
 
     void find(File dir, String prefix, List<String> found) {
@@ -293,6 +319,7 @@ public class MainActivity extends Activity {
             Typeface face = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD);
             try { face = Typeface.createFromAsset(getAssets(), "GNF.ttf"); } catch (RuntimeException optional) {}
             p.setTypeface(face);
+            loadParts();
         }
 
         Paint fill(int color) { p.setStyle(Paint.Style.FILL); p.setColor(color); return p; }
@@ -339,6 +366,49 @@ public class MainActivity extends Activity {
             return Color.rgb((int) (Color.red(color) * k), (int) (Color.green(color) * k), (int) (Color.blue(color) * k));
         }
 
+        final Map<String, Bitmap> parts = new HashMap<>();
+        final Map<String, RectF> bounds = new HashMap<>();
+        void loadParts() {
+            try (DataInputStream in = new DataInputStream(new BufferedInputStream(getAssets().open("parts.bin")))) {
+                for (int length; (length = in.read()) > 0; ) {
+                    byte[] id = new byte[length];
+                    in.readFully(id);
+                    Path mesh = new Path();
+                    for (int left = in.readInt(); left > 0; left -= 3) {
+                        float x1 = in.readFloat(), y1 = in.readFloat(), x2 = in.readFloat(), y2 = in.readFloat(), x3 = in.readFloat(), y3 = in.readFloat();
+                        if ((x2 - x1) * (y3 - y1) - (y2 - y1) * (x3 - x1) < 0) { float t = x2; x2 = x3; x3 = t; t = y2; y2 = y3; y3 = t; }
+                        mesh.moveTo(x1, y1); mesh.lineTo(x2, y2); mesh.lineTo(x3, y3); mesh.close();
+                    }
+                    RectF box = new RectF();
+                    mesh.computeBounds(box, true);
+                    Bitmap image = Bitmap.createBitmap((int) (box.width() * 128) + 2, (int) (box.height() * 128) + 2, Bitmap.Config.ARGB_8888);
+                    Canvas art = new Canvas(image);
+                    art.scale(128, -128);
+                    art.translate(-box.left, -box.bottom);
+                    art.drawPath(mesh, new Paint() {{ setColor(Color.WHITE); setStyle(Paint.Style.FILL_AND_STROKE); setStrokeWidth(0.008f); }});
+                    parts.put(new String(id), image);
+                    bounds.put(new String(id), box);
+                }
+            } catch (IOException e) { toast(e.toString()); }
+        }
+        // origin (x, y) on screen, one mesh unit = unit pixels, turned clockwise by degrees
+        void part(Canvas c, String id, float x, float y, float unit, float degrees, int color) {
+            Bitmap image = parts.get(id);
+            if (image == null) return;
+            RectF box = bounds.get(id);
+            c.save();
+            c.translate(x, y);
+            c.rotate(degrees);
+            p.setColorFilter(new PorterDuffColorFilter(color, PorterDuff.Mode.SRC_IN));
+            fill(Color.WHITE);
+            c.drawBitmap(image, null, new RectF(box.left * unit, -box.bottom * unit, box.right * unit, -box.top * unit), p);
+            p.setColorFilter(null);
+            c.restore();
+        }
+        void stroke(Canvas c, Path path, int color) {
+            p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(3); p.setColor(color); c.drawPath(path, p);
+        }
+
         // Cross-section in real engine coordinates, so inline, V, boxer and radial layouts all come out right
         void engine(Canvas c, int n) {
             float minX = -0.05f, maxX = 0.05f, minY = -0.06f, maxY = 0.06f;
@@ -364,53 +434,34 @@ public class MainActivity extends Activity {
                     if ((int) live[at + 11] != which) continue;
                     float bore = live[at + 9] * s, deck = live[at + 10] * s, pos = live[at + 1] * s, h = bore / 2;
                     float jx = cx + live[at + 2] * s, jy = cy - live[at + 3] * s, mx = cx + live[at + 4] * s, my = cy - live[at + 5] * s;
-                    // crank web and counterweight
-                    fill(shade(0xffaaaaaa, k));
-                    float throwR = (float) Math.hypot(mx - cx, my - cy), turn = (float) Math.toDegrees(Math.atan2(cy - my, cx - mx));
-                    c.drawArc(cx - throwR * 1.35f, cy - throwR * 1.35f, cx + throwR * 1.35f, cy + throwR * 1.35f, turn - 70, 140, true, p);
-                    p.setStrokeCap(Paint.Cap.ROUND);
-                    line(c, cx, cy, mx, my, h * 0.55f, shade(0xffaaaaaa, k));
-                    c.drawCircle(cx, cy, h * 0.4f, p);
-                    float a = live[at];
+                    float throwR = (float) Math.hypot(mx - cx, my - cy);
+                    part(c, "Crankshaft", cx, cy, throwR, (float) Math.toDegrees(Math.atan2(my - cy, mx - cx)), shade(0xffb3b3b3, k));
+                    float a = live[at], degrees = (float) -Math.toDegrees(a);
                     float px = cx - (float) Math.sin(a) * pos, py = cy - (float) Math.cos(a) * pos;
-                    line(c, jx, jy, px, py, h * 0.32f, shade(0xffe4e4e4, k));
-                    fill(shade(0xffe4e4e4, k)); c.drawCircle(jx, jy, h * 0.3f, p);
-                    p.setStrokeCap(Paint.Cap.BUTT);
+                    // connecting rod: the original's big-end mesh plus its straight shank
+                    float lean = (float) Math.toDegrees(Math.atan2(px - jx, jy - py));
+                    line(c, jx, jy, px, py, throwR * 0.5f, shade(0xffeeeeee, k));
+                    part(c, "ConnectingRod", jx, jy, throwR, lean, shade(0xffeeeeee, k));
                     c.save();
-                    c.rotate((float) -Math.toDegrees(a), cx, cy);
+                    c.rotate(degrees, cx, cy);
                     float crown = cy - deck, pin = cy - pos;
-                    // liner walls
                     line(c, cx - h - bore * 0.05f, crown, cx - h - bore * 0.05f, cy - deck * 0.5f, bore * 0.09f, shade(PINK, k));
                     line(c, cx + h + bore * 0.05f, crown, cx + h + bore * 0.05f, cy - deck * 0.5f, bore * 0.09f, shade(PINK, k));
-                    // piston with its curved skirt
-                    Path piston = new Path();
-                    float up = pin - bore * 0.36f, down = pin + bore * 0.34f;
-                    piston.moveTo(cx - h, up); piston.lineTo(cx + h, up); piston.lineTo(cx + h, down);
-                    piston.lineTo(cx + h * 0.7f, down); piston.quadTo(cx, pin - bore * 0.12f, cx - h * 0.7f, down);
-                    piston.lineTo(cx - h, down); piston.close();
-                    c.drawPath(piston, fill(shade(Color.WHITE, k)));
-                    for (int g = 1; g <= 2; g++) line(c, cx - h, up + bore * 0.06f * g, cx + h, up + bore * 0.06f * g, 2, BG);
+                    part(c, "Piston", cx, pin + h * 0.74f, h, 0, shade(Color.WHITE, k));
                     fill(BG); c.drawCircle(cx, pin, bore * 0.08f, p);
-                    if (live[at + 8] > 2000) { fill(0x99fdbd2e); c.drawRect(cx - h, crown, cx + h, up, p); }
-                    // head with two ports
-                    Path head = new Path();
-                    head.moveTo(cx - h * 1.25f, crown); head.lineTo(cx - h * 0.8f, crown - bore * 0.55f);
-                    head.lineTo(cx + h * 0.8f, crown - bore * 0.55f); head.lineTo(cx + h * 1.25f, crown); head.close();
-                    c.drawPath(head, fill(shade(PINK, k)));
+                    if (live[at + 8] > 2000) { fill(0x99fdbd2e); c.drawRect(cx - h, crown, cx + h, pin - h * 0.57f, p); }
                     for (int v = 0; v < 2; v++) {
                         int side = v == 0 ? -1 : 1, color = shade(v == 0 ? BLUE : YELLOW, k);
-                        float lift = live[at + 6 + v] * 0.001f * s * 1.6f, vx = cx + side * h * 0.45f;
-                        float tip = crown - bore * 0.82f;
-                        line(c, vx, crown - bore * 0.05f, cx + side * h * 1.7f, crown - bore * 0.35f, bore * 0.2f, shade(PINK, k));
-                        line(c, vx, crown + lift, vx, tip + lift, bore * 0.07f, color);
-                        line(c, vx - h * 0.3f, crown + lift, vx + h * 0.3f, crown + lift, bore * 0.08f, color);
-                        // remember where in the cycle each valve is fully open, to turn its cam
+                        float lift = live[at + 6 + v] * 0.001f * s * 1.6f, vx = cx + side * h * 0.45f, tip = crown - h * 1.99f;
                         if (live[at + 6 + v] > peak[i][v]) { peak[i][v] = live[at + 6 + v]; peakAt[i][v] = live[13]; }
-                        fill(color);
+                        if (v == 0) part(c, "CylinderHead", cx, crown, h, 0, shade(PINK, k));
+                        part(c, "Valve", vx, crown + lift, h, 0, color);
                         float camY = tip - bore * 0.17f;
-                        c.drawCircle(vx, camY, bore * 0.15f, p);
+                        fill(color); c.drawCircle(vx, camY, bore * 0.15f, p);
                         double turnCam = Math.PI / 2 + (live[13] - peakAt[i][v]) / 2;
+                        p.setStrokeCap(Paint.Cap.ROUND);
                         line(c, vx, camY, vx + bore * 0.2f * (float) Math.cos(turnCam), camY + bore * 0.2f * (float) Math.sin(turnCam), bore * 0.14f, color);
+                        p.setStrokeCap(Paint.Cap.BUTT);
                     }
                     c.restore();
                     fill(shade(0xff666666, k)); c.drawCircle(cx, cy, h * 0.14f, p);
@@ -481,19 +532,28 @@ public class MainActivity extends Activity {
             panel(c, -m, 0, m, 450, "DYNO CURVE");
             float max = 50;
             for (int i = 0; i < 100; i++) max = Math.max(max, Math.max(curve[0][i], curve[1][i]));
-            for (int k = 0; k < 2; k++)
-                for (int i = 0; i < 100; i++)
-                    if (curve[k][i] > 0) { fill(k == 0 ? ORANGE : PINK); c.drawCircle(-m + 8 + (m - 16) * i / 100, 440 - 390 * curve[k][i] / max, 4, p); }
-            text(c, dyno ? Math.round(max) + " MAX" : "TURN DYNO ON", -m / 2, 70, 18, Color.LTGRAY);
-            System.arraycopy(pv[0], 1, pv[0], 0, 119); System.arraycopy(pv[1], 1, pv[1], 0, 119);
-            pv[0][119] = live[26] - live[17]; pv[1][119] = live[24];
-            panel(c, -m, 450, m, 450, "PRESSURE / VOLUME");
-            float lo = 9, hi = 0, top = 1000;
-            for (int i = 0; i < 120; i++) { lo = Math.min(lo, pv[0][i]); hi = Math.max(hi, pv[0][i]); top = Math.max(top, pv[1][i]); }
-            for (int i = 0; i < 120; i++) {
-                fill(BLUE);
-                c.drawCircle(-m + 10 + (m - 20) * (pv[0][i] - lo) / Math.max(0.001f, hi - lo), 890 - 400 * pv[1][i] / top, 3, p);
+            for (int k = 0; k < 2; k++) {
+                Path line = new Path();
+                boolean started = false;
+                for (int i = 0; i < 100; i++) {
+                    if (curve[k][i] <= 0) continue;
+                    float px = -m + 8 + (m - 16) * i / 100, py = 440 - 390 * curve[k][i] / max;
+                    if (started) line.lineTo(px, py); else line.moveTo(px, py);
+                    started = true;
+                }
+                stroke(c, line, k == 0 ? ORANGE : PINK);
             }
+            text(c, dyno ? Math.round(max) + " MAX" : "TURN DYNO ON", -m / 2, 70, 18, Color.LTGRAY);
+            panel(c, -m, 450, m, 450, "PRESSURE / VOLUME");
+            float lo = 9e9f, hi = -9e9f, top = 1000;
+            for (int i = 0; i < 128; i++) { lo = Math.min(lo, live[400 + i]); hi = Math.max(hi, live[400 + i]); top = Math.max(top, live[528 + i]); }
+            Path loop = new Path();
+            for (int i = 0; i <= 128; i++) {
+                // larger chamber volume (piston lower) to the right
+                float px = -m + 10 + (m - 20) * (hi - live[400 + i % 128]) / Math.max(1e-5f, hi - lo), py = 890 - 390 * live[528 + i % 128] / top;
+                if (i == 0) loop.moveTo(px, py); else loop.lineTo(px, py);
+            }
+            stroke(c, loop, BLUE);
             panel(c, 1600, 0, m, 450, "RECORDS");
             String[] rows = {"PEAK RPM", String.valueOf(Math.round(topRpm)), "TOP SPEED", Math.round(topSpeed * (mph ? 0.6214f : 1)) + (mph ? " MPH" : " KM/H"),
                     "0-100 KM/H", zeroTo100 > 0 ? String.format("%.1f S", zeroTo100) : "--"};
@@ -519,6 +579,7 @@ public class MainActivity extends Activity {
             c.drawColor(BG);
             c.translate(left, top);
             c.scale(scale, scale);
+            pops();
             int n = (int) live[6];
             gear = Math.min(gear, 7);
             float rpm = live[0], red = Math.max(1000, live[4]), top10 = (float) Math.ceil(red / 1000 + 1) * 1000;

@@ -52,9 +52,18 @@ static std::vector<int16_t> wav(const std::string &path) {
     return {};
 }
 
+static std::atomic<float> pvX[128], pvP[128];
+
 struct Audio : oboe::AudioStreamDataCallback {
+    float low1 = 0, low2 = 0;
     oboe::DataCallbackResult onAudioReady(oboe::AudioStream *, void *data, int32_t n) override {
-        host->sim->readAudioOutput(n, static_cast<int16_t *>(data));
+        int16_t *out = static_cast<int16_t *>(data);
+        host->sim->readAudioOutput(n, out);
+        // rotary tone: the reference recording sits almost entirely between 150 and 500 Hz
+        if (rotaryIdle) for (int i = 0; i < n; ++i) {
+            low1 += 0.075f * (out[i] - low1); low2 += 0.075f * (low1 - low2);
+            out[i] = (int16_t)std::max(-32767.f, std::min(32767.f, low2 * 1.8f));
+        }
         return oboe::DataCallbackResult::Continue;
     }
 } audio;
@@ -76,7 +85,15 @@ static void loop() {
             host->sim->m_dyno.m_rotationSpeed = units::rpm(dynoRpm);
             host->vehicle->setRollingResistance(rolling + brakeForce * brake);
             host->sim->startFrame(1 / 60.0);
-            while (host->sim->simulateStep()) {}
+            while (host->sim->simulateStep()) {
+                double a = std::fmod(-host->engine->getCrankshaft(0)->m_body.theta, 12.5663706);
+                if (a < 0) a += 12.5663706;
+                const int bin = (int)(a / 12.5663706 * 128) & 127;
+                Piston *p = host->engine->getPiston(0);
+                const double angle = p->getCylinderBank()->getAngle();
+                pvX[bin] = (float)(-p->m_body.p_x * std::sin(angle) + p->m_body.p_y * std::cos(angle));
+                pvP[bin] = (float)(host->engine->getChamber(0)->m_system.pressure() / 1000);
+            }
             host->sim->endFrame();
         }
         next += std::chrono::microseconds(16667);
@@ -179,7 +196,8 @@ JNI(void, controls)(JNIEnv *, jobject, jboolean ign, jboolean start, jfloat t, j
 // header of 16 values, then 12 per cylinder
 JNI(void, state)(JNIEnv *env, jobject, jfloatArray out) {
     if (!host) return;
-    float v[16 + 32 * 12] = {};
+    float v[16 + 32 * 12 + 256] = {};
+    for (int i = 0; i < 128; ++i) { v[400 + i] = pvX[i]; v[528 + i] = pvP[i]; }
     std::lock_guard<std::mutex> lock(frame);
     Engine *e = host->engine;
     const int n = std::min(e->getCylinderCount(), 32);
@@ -221,5 +239,5 @@ JNI(void, state)(JNIEnv *env, jobject, jfloatArray out) {
         c[9] = (float)bank->getBore(); c[10] = (float)bank->getDeckHeight();
         c[11] = (float)p->getCylinderIndex();
     }
-    env->SetFloatArrayRegion(out, 0, 16 + 32 * 12, v);
+    env->SetFloatArrayRegion(out, 0, 16 + 32 * 12 + 256, v);
 }
