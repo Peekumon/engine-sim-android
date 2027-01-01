@@ -11,6 +11,8 @@
 #include "piston_engine_simulator.h"
 #include "units.h"
 #include "rotary_host.h"
+#include "two_stroke.h"
+#include "rx100_eq.h"
 
 struct Host { Engine *engine; Vehicle *vehicle; Transmission *transmission; PistonEngineSimulator *sim; };
 static Host *host;
@@ -59,10 +61,40 @@ static std::atomic<uint32_t> popped{0};
 static uint32_t armed = 0;
 static bool charged = false, sparked = false;
 
+static std::atomic<bool> twoStroke{false};
+static TwoStroke *two = nullptr;
+static bool twoCharged = false, twoSpark = false, twoArmed = false;
+
+// the two-stroke is simulated sample by sample right in the audio callback
+static void renderTwoStroke(int16_t *out, int n) {
+    TwoStroke &t = *two;
+    t.throttle = throttle; t.clutch = 1 - clutch; t.brake = brake; t.dynoRpm = dynoRpm;
+    t.ignition = ignition; t.starter = starter; t.gear = std::min(gear.load(), 3);
+    const double rpm = t.omega * 9.5493;
+    if (!ignition) { twoArmed = false; if (rpm > 500 && throttle > 0.1f) twoCharged = true; }
+    else if (!twoSpark && twoCharged && rpm > 300) { twoArmed = true; twoCharged = false; }
+    twoSpark = ignition;
+    static float history[1022];
+    static int at = 0;
+    for (int i = 0; i < n; ++i) {
+        const float v = (float)t.step();
+        if (t.firedEvent) { t.firedEvent = false; if (twoArmed) { popped |= 1u; twoArmed = false; } }
+        history[at] = history[at + 511] = v;
+        at = (at + 1) % 511;
+        float y = 0;
+        for (int k = 0; k < 511; ++k) y += history[at + k] * RX100_EQ[510 - k];
+        out[i] = (int16_t)(std::max(-1.f, std::min(1.f, y)) * 32767);
+        const int bin = (int)(t.theta / 6.2831853 * 128) & 127;
+        pvX[bin] = (float)(t.stroke / 2 * std::cos(t.theta) + std::sqrt(t.rod * t.rod - std::pow(t.stroke / 2 * std::sin(t.theta), 2)));
+        pvP[bin] = (float)(t.p / 1000);
+    }
+}
+
 struct Audio : oboe::AudioStreamDataCallback {
     float low1 = 0, low2 = 0;
     oboe::DataCallbackResult onAudioReady(oboe::AudioStream *, void *data, int32_t n) override {
         int16_t *out = static_cast<int16_t *>(data);
+        if (twoStroke) { renderTwoStroke(out, n); return oboe::DataCallbackResult::Continue; }
         host->sim->readAudioOutput(n, out);
         // rotary tone: the reference recording sits almost entirely between 150 and 500 Hz
         if (rotaryIdle) for (int i = 0; i < n; ++i) {
@@ -125,7 +157,13 @@ JNI(jstring, load)(JNIEnv *env, jobject, jstring jdir, jint simHz, jint rotors, 
     std::string dir = c;
     env->ReleaseStringUTFChars(jdir, c);
     chdir((dir + "/assets").c_str());
+    twoStroke = rotors < 0;
     rotaryIdle = rotors > 0;
+    if (rotors < 0) {
+        delete two;
+        two = new TwoStroke;
+        return env->NewStringUTF("RX100 TWO-STROKE");
+    }
     if (rotors > 0) {
         float cfg[24] = {};
         env->GetFloatArrayRegion(spec, 0, 24, cfg);
@@ -186,10 +224,12 @@ JNI(jstring, load)(JNIEnv *env, jobject, jstring jdir, jint simHz, jint rotors, 
     return env->NewStringUTF((out.engine->getName() + missing).c_str());
 }
 JNI(void, start)(JNIEnv *, jobject) {
-    if (running || !host) return;
+    if (running || (!host && !twoStroke)) return;
     running = true;
-    host->sim->startAudioRenderingThread();
-    simThread = std::thread(loop);
+    if (!twoStroke) {
+        host->sim->startAudioRenderingThread();
+        simThread = std::thread(loop);
+    }
     oboe::AudioStreamBuilder b;
     b.setFormat(oboe::AudioFormat::I16)->setChannelCount(1)->setSampleRate(44100)
         ->setSampleRateConversionQuality(oboe::SampleRateConversionQuality::Medium)
@@ -200,8 +240,10 @@ JNI(void, stop)(JNIEnv *, jobject) {
     if (!running) return;
     if (stream) { stream->stop(); stream->close(); stream.reset(); }
     running = false;
-    simThread.join();
-    host->sim->endAudioRenderingThread();
+    if (simThread.joinable()) {
+        simThread.join();
+        host->sim->endAudioRenderingThread();
+    }
 }
 JNI(void, controls)(JNIEnv *, jobject, jboolean ign, jboolean start, jfloat t, jfloat cl, jfloat br, jint g, jfloat foot) {
     brake = foot;
@@ -209,6 +251,20 @@ JNI(void, controls)(JNIEnv *, jobject, jboolean ign, jboolean start, jfloat t, j
 }
 // header of 16 values, then 12 per cylinder
 JNI(void, state)(JNIEnv *env, jobject, jfloatArray out) {
+    if (twoStroke) {
+        const TwoStroke &t = *two;
+        float v[16 + 32 * 12 + 256] = {};
+        const double rpm = t.omega * 9.5493, r = t.stroke / 2, torque = dynoRpm > 0 ? std::abs(t.torqueAvg) / 1.3558 : 0;
+        v[0] = (float)rpm; v[1] = (float)t.speed; v[2] = (float)t.gear; v[3] = (float)(t.pc / 1000);
+        v[4] = 9000; v[5] = (float)(t.vd * 1000); v[6] = 1; v[7] = (float)torque; v[8] = (float)(torque * rpm / 5252);
+        v[13] = (float)t.theta; v[14] = (float)(popped.exchange(0) & 1);
+        v[17] = (float)(r * std::cos(t.theta) + std::sqrt(t.rod * t.rod - std::pow(r * std::sin(t.theta), 2)));
+        v[18] = v[20] = (float)(r * std::sin(t.theta)); v[19] = v[21] = (float)(r * std::cos(t.theta));
+        v[24] = (float)(t.p / 1000); v[25] = (float)t.bore; v[26] = (float)(r + t.rod + 0.02);
+        for (int i = 0; i < 128; ++i) { v[400 + i] = pvX[i]; v[528 + i] = pvP[i]; }
+        env->SetFloatArrayRegion(out, 0, 16 + 32 * 12 + 256, v);
+        return;
+    }
     if (!host) return;
     float v[16 + 32 * 12 + 256] = {};
     for (int i = 0; i < 128; ++i) { v[400 + i] = pvX[i]; v[528 + i] = pvP[i]; }
