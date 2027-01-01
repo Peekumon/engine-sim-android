@@ -22,6 +22,7 @@ struct TwoStroke {
     double p = PA, pc = PA, x = 0, burnLeft = 0, burnQ = 0, lastMass = 0, hp1 = 0, lp = 0, random = 1;
     double idleFill = 0.23, stored = 1, strength = 0;
     int bangs = 0;
+    bool fired = false, open = false, burnt = false, quiet = false;
     double burnAngle = 0.85, caseFresh = 1, charge = 0.5, idleScrew = 1.6e-6, meanOmega = 0;
     bool lit = false, firedEvent = false, sparked = false;
     double rho[N], mom[N], ene[N], A[N];
@@ -97,8 +98,7 @@ struct TwoStroke {
             stored += idling ? idleFill * (0.85 + 0.3 * std::rand() / (double)RAND_MAX) : 1;
             if (stored >= 1) {
                 stored = idling ? stored - 1 : 0;
-                strength = idling ? 1 : std::min(1.0, charge * 1.6);
-                ++bangs;
+                burnt = true;
                 // no two cycles burn alike: this scatter is what keeps the note from sounding machine-made
                 const double n1 = std::rand() / (double)RAND_MAX, n2 = std::rand() / (double)RAND_MAX;
                 burnQ = m * charge / 15.0 * 43e6 * 1.65 * (idling ? 3.0 : 1) * (1 + scatter * (n1 + n2 - 1) * (omega < 300 ? 1.8 : 1));
@@ -107,6 +107,14 @@ struct TwoStroke {
             }
         }
         sparked = past;
+        if (!open && x > exhaustPort && omega > 15) {          // blowdown: the exhaust port has just opened
+            const bool idling = ignition && throttle < 0.05 && omega < 230 && !starter;
+            fired = burnt; burnt = false;
+            quiet = idling && !fired;                          // the recorded idle already contains the dead turns
+            strength = std::sqrt(std::min(1.0, std::max(0.0, p - PA) / 3.5e5));
+            ++bangs;
+        }
+        open = x > exhaustPort;
         if (burnLeft > 0) {
             const double part = std::min(burnLeft, std::max(omega, 40.0) * DT / burnAngle);
             const double done = 1 - burnLeft, shape = PI / 2 * std::sin(PI * std::min(1.0, done + part / 2));
