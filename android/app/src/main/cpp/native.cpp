@@ -12,7 +12,7 @@
 #include "units.h"
 #include "rotary_host.h"
 #include "two_stroke.h"
-#include "rx100_sampler.h"
+#include "rx100_voice.h"
 
 struct Host { Engine *engine; Vehicle *vehicle; Transmission *transmission; PistonEngineSimulator *sim; };
 static Host *host;
@@ -63,6 +63,7 @@ static bool charged = false, sparked = false;
 
 static std::atomic<bool> twoStroke{false};
 static TwoStroke *two = nullptr;
+static RxVoice *voice = nullptr;
 static bool twoCharged = false, twoSpark = false, twoArmed = false;
 
 // the two-stroke is simulated sample by sample right in the audio callback
@@ -74,18 +75,16 @@ static void renderTwoStroke(int16_t *out, int n) {
     if (!ignition) { twoArmed = false; if (rpm > 500 && throttle > 0.1f) twoCharged = true; }
     else if (!twoSpark && twoCharged && rpm > 300) { twoArmed = true; twoCharged = false; }
     twoSpark = ignition;
-    static RxSampler voice;
-    static int sinceFire = 100000;
-    for (int i = 0; i < n; ++i) {
-        t.step();                                   // physics: rpm, load, pressures
-        if (t.omega > 890) t.ignition = false; else t.ignition = ignition;   // about 8,500 rpm
-        ++sinceFire;
-        if (t.firedEvent) { t.firedEvent = false; sinceFire = 0; if (twoArmed) { popped |= 1u; twoArmed = false; } }
-        const float y = voice.next(t.omega * 9.5493, t.throttle, sinceFire < 11000);
-        out[i] = (int16_t)(std::max(-1.f, std::min(1.f, y)) * 32767);
-        const int bin = (int)(t.theta / 6.2831853 * 128) & 127;
-        pvX[bin] = (float)(t.stroke / 2 * std::cos(t.theta) + std::sqrt(t.rod * t.rod - std::pow(t.stroke / 2 * std::sin(t.theta), 2)));
-        pvP[bin] = (float)(t.p / 1000);
+    for (int done = 0; done < n; done += 512) {
+        const int block = std::min(512, n - done);
+        voice->render(out + done, block, t, [&] {
+            t.ignition = ignition && t.omega * 9.5493 < t.limit;
+            t.step();
+            if (t.firedEvent) { t.firedEvent = false; if (twoArmed) { popped |= 1u; twoArmed = false; } }
+            const int bin = (int)(t.theta / 6.2831853 * 128) & 127;
+            pvX[bin] = (float)(t.stroke / 2 * std::cos(t.theta) + std::sqrt(t.rod * t.rod - std::pow(t.stroke / 2 * std::sin(t.theta), 2)));
+            pvP[bin] = (float)(t.p / 1000);
+        });
     }
 }
 
@@ -155,13 +154,19 @@ JNI(jstring, load)(JNIEnv *env, jobject, jstring jdir, jint simHz, jint rotors, 
     const char *c = env->GetStringUTFChars(jdir, nullptr);
     std::string dir = c;
     env->ReleaseStringUTFChars(jdir, c);
-    chdir((dir + "/assets").c_str());
+    if (rotors >= 0) chdir((dir + "/assets").c_str());
     twoStroke = rotors < 0;
     rotaryIdle = rotors > 0;
     if (rotors < 0) {
         delete two;
         two = new TwoStroke;
-        return env->NewStringUTF("RX100 TWO-STROKE");
+        voice = new RxVoice;   // a previous voice stays allocated
+        voice->read(dir, *two);
+        std::vector<int16_t> ir = wav(dir.substr(0, dir.find_last_of('/') + 1) + voice->muffler);
+        std::string missing;
+        if (ir.empty()) { ir = {32767}; missing = "\n" + voice->muffler; }
+        voice->start(ir);
+        return env->NewStringUTF((voice->name + missing).c_str());
     }
     if (rotors > 0) {
         float cfg[24] = {};

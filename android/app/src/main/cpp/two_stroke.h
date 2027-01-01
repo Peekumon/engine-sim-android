@@ -8,23 +8,31 @@
 struct TwoStroke {
     static constexpr int N = 40;                       // pipe cells
     static constexpr double FS = 44100, DT = 1 / FS, DX = 0.028, R = 287, G = 1.35, PA = 101325, TA = 300, PI = 3.14159265358979;
-    const double bore = 0.050, stroke = 0.050, rod = 0.095, area = PI / 4 * bore * bore, vd = area * stroke;
-    const double vc = vd / 5.8, caseTdc = 3.0 * vd;
+    // engine description, overridden by the .2s file
+    double bore = 0.050, stroke = 0.050, rod = 0.095, compression = 6.8, caseRatio = 3.0, exhaustPort = 0.029, transferPort = 0.0375,
+           exhaustWidth = 0.030, transferWidth = 0.070, header = 0.36, belly = 0.075, outlet = 2.4e-4, inertia = 0.012, limit = 8500,
+           scatter = 0.12;
+    double area = 0, vd = 0, vc = 0, caseTdc = 0;
     // controls
     double throttle = 0, clutch = 1, brake = 0, dynoRpm = 0; bool ignition = false, starter = false; int gear = -1;
     // state
     double theta = PI, omega = 0, speed = 0, torqueAvg = 0;
     double m = PA * 1.1e-4 / (R * TA), T = TA, burned = 0, mc = PA * 3.6e-4 / (R * TA), Tc = TA, mi = PA * 2e-4 / (R * TA);
+    double exhaust = 0;            // pressure signal for the synthesizer
     double p = PA, pc = PA, x = 0, burnLeft = 0, burnQ = 0, lastMass = 0, hp1 = 0, lp = 0, random = 1;
-    double caseFresh = 1;
+    double idleFill = 0.23, stored = 1, strength = 0;
+    int bangs = 0;
+    double burnAngle = 0.85, caseFresh = 1, charge = 0.5, idleScrew = 1.6e-6, meanOmega = 0;
     bool lit = false, firedEvent = false, sparked = false;
     double rho[N], mom[N], ene[N], A[N];
 
-    TwoStroke() {
+    TwoStroke() { build(); }
+    void build() {
+        area = PI / 4 * bore * bore; vd = area * stroke; vc = vd / (compression - 1); caseTdc = caseRatio * vd;
         for (int i = 0; i < N; ++i) {                   // header, diffuser, belly, baffle cone, silencer
             const double s = (i + 0.5) * DX;
-            const double d = s < 0.36 ? 0.032 : s < 0.64 ? 0.032 + (s - 0.36) / 0.28 * 0.043 : s < 0.76 ? 0.075
-                    : s < 0.90 ? 0.075 - (s - 0.76) / 0.14 * 0.050 : 0.045;
+            const double d = s < header ? 0.032 : s < header + 0.28 ? 0.032 + (s - header) / 0.28 * (belly - 0.032) : s < header + 0.40 ? belly
+                    : s < header + 0.54 ? belly - (s - header - 0.40) / 0.14 * (belly - 0.025) : 0.045;
             A[i] = PI / 4 * d * d; rho[i] = PA / (R * 450); mom[i] = 0; ene[i] = PA / (G - 1);
         }
     }
@@ -49,11 +57,14 @@ struct TwoStroke {
         T *= std::pow(Vold / V, G - 1); Tc *= std::pow(VcOld / Vc, G - 1);
         p = m * R * T / V; pc = mc * R * Tc / Vc;
 
-        const double exPort = 0.030 * std::max(0.0, x - 0.029), trPort = 0.070 * std::max(0.0, x - 0.0375);
+        const double exPort = exhaustWidth * std::max(0.0, x - exhaustPort), trPort = transferWidth * std::max(0.0, x - transferPort);
         const double pi = mi * R * TA / 2e-4;
         // carburettor into the intake tract, then the reed petals into the crankcase
         // idle screw: a small governor holds about 1400 rpm with the throttle shut
-        const double idle = throttle < 0.03 ? std::min(2.4e-5, std::max(1.5e-6, 6e-6 + (147 - omega) * 1.2e-7)) : 6e-6;
+        meanOmega += (omega - meanOmega) * DT * 6;
+        if (throttle < 0.03 && meanOmega > 60 && meanOmega < 330)
+            idleScrew = std::min(2.4e-5, std::max(1.5e-6, idleScrew + (121 - meanOmega) * 6e-8 * DT));
+        const double idle = throttle < 0.03 ? std::max(1.5e-6, idleScrew + (121 - omega) * 2e-8) : 6e-6;
         const double carb = flow(idle + 2.6e-4 * std::pow(throttle, 1.6), PA, TA, pi, TA);
         const double reed = pi > pc ? flow(std::min(7e-4, (pi - pc) * 1e-7), pi, TA, pc, Tc) : 0;
         mi += (carb - reed) * DT;
@@ -80,15 +91,24 @@ struct TwoStroke {
         // spark 20 degrees before top centre; weak charges misfire, which gives the uneven idle
         const bool past = theta > 2 * PI - (0.07 + 0.27 * std::min(1.0, omega / 550));   // CDI advances with rpm
         if (past && !sparked && ignition && omega > 25) {
-            random = std::rand() / (double)RAND_MAX;
-            if (1 - burned > 0.16 + 0.14 * random) {
-                burnQ = m * (1 - burned) / 15.0 * 43e6 * (1.6 + 0.1 * random);
+            charge += 0.35 * ((1 - burned) - charge);     // mixing evens out cycle-to-cycle scatter
+            // At idle so little fresh charge arrives that it takes several turns to collect a burnable one
+            const bool idling = throttle < 0.05 && omega < 230 && !starter;
+            stored += idling ? idleFill * (0.85 + 0.3 * std::rand() / (double)RAND_MAX) : 1;
+            if (stored >= 1) {
+                stored = idling ? stored - 1 : 0;
+                strength = idling ? 1 : std::min(1.0, charge * 1.6);
+                ++bangs;
+                // no two cycles burn alike: this scatter is what keeps the note from sounding machine-made
+                const double n1 = std::rand() / (double)RAND_MAX, n2 = std::rand() / (double)RAND_MAX;
+                burnQ = m * charge / 15.0 * 43e6 * 1.65 * (idling ? 3.0 : 1) * (1 + scatter * (n1 + n2 - 1) * (omega < 300 ? 1.8 : 1));
+                burnAngle = 0.85 * (0.85 + 0.3 * n2);
                 burnLeft = 1; lit = true; firedEvent = true;
             }
         }
         sparked = past;
         if (burnLeft > 0) {
-            const double part = std::min(burnLeft, std::max(omega, 40.0) * DT / 0.85);
+            const double part = std::min(burnLeft, std::max(omega, 40.0) * DT / burnAngle);
             const double done = 1 - burnLeft, shape = PI / 2 * std::sin(PI * std::min(1.0, done + part / 2));
             T = std::min(3600.0, T + burnQ * part * shape * (G - 1) / (m * R));
             burned = std::min(1.0, burned + part * 0.95);
@@ -109,7 +129,7 @@ struct TwoStroke {
             fe[i] = 0.5 * ((ene[l] + pl) * ul + (ene[i] + pr) * ur - a * (ene[i] - ene[l]));
         }
         const double pe = pressure(N - 1), Te = pe / (rho[N - 1] * R);
-        const double tail = flow(2.4e-4, pe, Te, PA, TA);               // silencer outlet
+        const double tail = flow(outlet, pe, Te, PA, TA);               // silencer outlet
         fm[N] = tail / A[N - 1]; fp[N] = pe; fe[N] = fm[N] * G / (G - 1) * R * Te;
         for (int i = 0; i < N; ++i) {
             const double al = i ? 0.5 * (A[i] + A[i - 1]) : A[0], ar = i < N - 1 ? 0.5 * (A[i] + A[i + 1]) : A[i];
@@ -121,6 +141,9 @@ struct TwoStroke {
         }
         const double radiated = (tail - lastMass) * FS; lastMass = tail;
 
+        // same signal the original takes from each exhaust runner
+        const double q = mom[0] * mom[0] / rho[0], loud = std::min(omega, 40.0) / 40.0;
+        exhaust = loud * loud * loud * 1600 * ((p0 - PA) + 0.1 * 0.5 * q);
         dynamics(dxdth);
         lp += 0.2 * (radiated - lp); hp1 += 0.2 * (lp - hp1);        // absorption silencer
         return hp1 + 0.06 * (carb * 400);
@@ -136,8 +159,11 @@ struct TwoStroke {
             coupling = std::max(-16.0, std::min(16.0, slip * 0.6)) * clutch;
         }
         double load = coupling;
+        // idle speed control: the simplified model loses too much to carry the flywheel between sparse firings
+        if (ignition && throttle < 0.05 && !starter && omega > 30 && omega < 230 && (gear < 0 || clutch < 0.1))
+            torque += std::max(-2.0, std::min(4.0, (121 - omega) * 0.12));
         if (dynoRpm > 0) load += std::max(-25.0, std::min(25.0, (omega - dynoRpm * PI / 30) * 0.5));
-        omega = std::max(0.0, omega + (torque - load) / 0.012 * DT);
+        omega = std::max(0.0, omega + (torque - load) / ((omega < 300 && throttle < 0.03 ? 1.5 : 1.0) * inertia) * DT);   // flywheel
         const double drive = gear >= 0 ? coupling * ratio[gear] / 0.29 * 0.9 : 0;
         const double drag = speed > 0.05 ? 25 + 0.33 * speed * speed + 900 * brake : 0;
         speed = std::max(0.0, speed + (drive - drag) / 173 * DT);

@@ -37,6 +37,7 @@ public class MainActivity extends Activity {
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         engine = getPreferences(0).getString("mr", engine);
+        if (engine.startsWith("2stroke:")) engine = "engines/two-stroke/rx100.2s";
         mph = getPreferences(0).getBoolean("mph", false);
         simHz = getPreferences(0).getInt("hz", simHz);
         try { unpack(); } catch (IOException e) { toast(e.toString()); }
@@ -50,7 +51,7 @@ public class MainActivity extends Activity {
         setContentView(dash);
     }
     void unpack() throws IOException {
-        File done = new File(getFilesDir(), "data-v1");
+        File done = new File(getFilesDir(), "data-v3");
         if (done.exists()) return;
         try (ZipInputStream zip = new ZipInputStream(getAssets().open("data.zip"))) {
             for (ZipEntry e; (e = zip.getNextEntry()) != null; ) {
@@ -129,8 +130,10 @@ public class MainActivity extends Activity {
     // Scripts written for the closed-source rotary nodes: read their specs and run them on our rotor model
     boolean loadRotary() {
         rotorCount = 0;
-        if (engine.startsWith("2stroke:")) {
-            name = load(getFilesDir().getPath(), simHz, -1, null);
+        if (engine.endsWith(".2s")) {
+            String[] parts = load(new File(getFilesDir(), "assets/" + engine).getPath(), simHz, -1, null).split("\n");
+            name = parts[0];
+            if (parts.length > 1) toast("Sound file missing: " + parts[1]);
             return true;
         }
         if (engine.startsWith("rotary:")) {
@@ -233,7 +236,7 @@ public class MainActivity extends Activity {
         if (files == null) return;
         for (File f : files) {
             if (f.isDirectory()) find(f, prefix + f.getName() + "/", found);
-            else if (f.getName().endsWith(".mr") && entry(f) != null) found.add(prefix + f.getName());
+            else if (f.getName().endsWith(".2s") || f.getName().endsWith(".mr") && entry(f) != null) found.add(prefix + f.getName());
         }
     }
     void menu() {
@@ -244,7 +247,7 @@ public class MainActivity extends Activity {
                 List<String> found = new ArrayList<>();
                 find(new File(getFilesDir(), "assets/engines"), "engines/", found);
                 Collections.sort(found);
-                Collections.addAll(found, "2stroke:rx100", "rotary:2", "rotary:3", "rotary:4");
+                Collections.addAll(found, "rotary:2", "rotary:3", "rotary:4");
                 String[] list = found.toArray(new String[0]);
                 new AlertDialog.Builder(this).setItems(list, (x, k) -> select(list[k])).show();
             } else if (i == 1) {
@@ -284,7 +287,7 @@ public class MainActivity extends Activity {
             }
             file = file.replaceAll("[\\\\/\"]", "_"); // keep the name scripts refer to
             boolean sound = file.toLowerCase(Locale.ROOT).endsWith(".wav");
-            if (!sound && !file.endsWith(".mr")) { toast(file + " is not a .mr or .wav file (unzip archives first)"); continue; }
+            if (!sound && !file.endsWith(".mr") && !file.endsWith(".2s")) { toast(file + " is not a .mr or .wav file (unzip archives first)"); continue; }
             try (InputStream in = getContentResolver().openInputStream(uri)) {
                 ByteArrayOutputStream bytes = new ByteArrayOutputStream();
                 copy(in, bytes);
@@ -293,7 +296,7 @@ public class MainActivity extends Activity {
                 File target = new File(dir, file);
                 try (OutputStream out = new FileOutputStream(target)) { out.write(all, skip, all.length - skip); }
                 if (sound) added = true;
-                else if (entry(target) != null) chosen = "engines/imported/" + file;
+                else if (file.endsWith(".2s") || entry(target) != null) chosen = "engines/imported/" + file;
             } catch (IOException e) { toast(e.toString()); }
         }
         if (chosen == null && added) chosen = engine; // reload so the new sound is used
@@ -470,22 +473,35 @@ public class MainActivity extends Activity {
         }
 
         // Piston-ported two-stroke: the piston uncovers the ports, the crankcase pumps, the chamber pipe tunes
-        Bitmap barrel;
+        void box(Canvas c, float l, float t, float r, float b, float round, int color) {
+            c.drawRoundRect(new RectF(l, t, r, b), round, round, fill(color));
+        }
         void twoStroke(Canvas c) {
-            if (barrel == null) try (InputStream in = getAssets().open("two_bg.png")) { barrel = BitmapFactory.decodeStream(in); }
-            catch (IOException e) { toast(e.toString()); return; }
-            float s = 2200, cx = 730, cy = 430, h = 55;
-            c.drawBitmap(barrel, null, new RectF(400, 0, 1200, 530), fill(Color.WHITE));
-            float pin = cy - live[17] * s, jx = cx + live[18] * s, jy = cy - live[19] * s, reach = 0.025f * s;
-            float crown = pin - h * 0.72f;
-            if (live[24] > 2000) { fill(0xccf4802a); c.drawRect(cx - 56, 98, cx + 56, crown, p); }
+            float s = 4640, cx = 515, cy = 887, h = 113, reach = 0.025f * s;
+            float pin = cy - live[17] * s, jx = cx + live[18] * s, jy = cy - live[19] * s;
+            c.save();
+            c.translate(800, 0);
+            c.scale(0.54f, 0.54f);
+            c.translate(-cx, -90);
+            if (live[24] > 2000) box(c, 399, 224, 631, pin - 82, 0, 0xccf4802a);
+            box(c, 357, 145, 674, 320, 40, PINK);                 // head
+            box(c, 399, 224, 631, 320, 0, BG);
+            box(c, 425, 199, 605, 236, 13, BG);
+            if (live[24] > 2000) box(c, 399, 224, 631, Math.max(224, pin - 82), 0, 0xccf4802a);
+            box(c, 357, 260, 399, 422, 0, PINK);                  // left wall, transfer port below
+            box(c, 357, 477, 399, 704, 5, PINK);
+            box(c, 631, 260, 672, 379, 0, PINK);                  // right wall, exhaust port below
+            box(c, 631, 477, 672, 704, 5, PINK);
+            box(c, 497, 145, 533, 204, 5, 0xffe6e6e6);            // spark plug
             part(c, "Crankshaft", cx, cy, reach, (float) Math.toDegrees(Math.atan2(jy - cy, jx - cx)), 0xffb3b3b3);
             float k = 0.65f * reach / (float) Math.hypot(cx - jx, pin - jy);
-            line(c, jx + (cx - jx) * k, jy + (pin - jy) * k, cx, pin, 26, 0xffeeeeee);
+            line(c, jx + (cx - jx) * k, jy + (pin - jy) * k, cx, pin, 56, 0xffeeeeee);
             part(c, "ConnectingRod", jx, jy, reach, (float) Math.toDegrees(Math.atan2(cx - jx, jy - pin)), 0xffeeeeee);
-            fill(0xffeeeeee); c.drawCircle(jx, jy, 13, p);
+            fill(0xffb3b3b3); c.drawCircle(jx, jy, 58, p);
+            fill(0xffeeeeee); c.drawCircle(jx, jy, 27, p);
             piston(c, cx, pin, h, Color.WHITE);
-            fill(BG); c.drawCircle(cx, pin, 9, p);
+            fill(BG); c.drawCircle(cx, pin, 19, p);
+            c.restore();
         }
 
         // True Wankel geometry: epitrochoid housing, triangular rotor turning at a third of shaft speed
@@ -623,7 +639,7 @@ public class MainActivity extends Activity {
             }
 
             panel(c, 400, 0, 800, 530, "");
-            if (engine.startsWith("2stroke:")) { gear = Math.min(gear, 3); twoStroke(c); }
+            if (engine.endsWith(".2s")) { gear = Math.min(gear, 3); twoStroke(c); }
             else if (rotors() > 0) rotary(c, rotors());
             else if (view3d) {
                 // extruded view: every cylinder layer stepped back into the screen
