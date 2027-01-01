@@ -470,35 +470,22 @@ public class MainActivity extends Activity {
         }
 
         // Piston-ported two-stroke: the piston uncovers the ports, the crankcase pumps, the chamber pipe tunes
+        Bitmap barrel;
         void twoStroke(Canvas c) {
-            float s = 2600, cx = 760, cy = 420, h = 0.025f * s;
-            float pin = cy - live[17] * s, jx = cx + live[18] * s, jy = cy - live[19] * s;
-            float crown = pin - 0.019f * s, headY = cy - (0.025f + 0.095f + 0.019f) * s - 22;
-            p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(10); p.setColor(0xff8a8d92);
-            c.drawCircle(cx, cy, 0.043f * s, p);                       // crankcase
-            fill(live[24] > 2000 ? ORANGE : 0x3377cee0);
-            c.drawRect(cx - h, headY + 10, cx + h, crown, p);          // charge above the piston
-            float tdc = headY + 22, exTop = tdc + 0.029f * s, trTop = tdc + 0.0375f * s, bdc = tdc + 0.05f * s;
-            line(c, cx - h - 8, headY, cx - h - 8, cy - 0.04f * s, 14, PINK);
-            line(c, cx + h + 8, headY, cx + h + 8, exTop, 14, PINK);
-            line(c, cx + h + 8, bdc, cx + h + 8, cy - 0.04f * s, 14, PINK);
-            line(c, cx - h - 8, headY, cx + h + 8, headY, 22, PINK);
-            line(c, cx, headY - 40, cx, headY, 12, Color.WHITE);       // spark plug
-            line(c, cx - h - 8, trTop, cx - h - 40, trTop, 10, BLUE);  // transfer passage
-            line(c, cx - h - 40, trTop, cx - h - 40, cy - 30, 10, BLUE);
-            line(c, cx - h - 90, cy - 5, cx - 0.043f * s, cy - 5, 22, YELLOW);   // reed valve and carburettor
-            Path pipe = new Path();                                    // expansion chamber
-            float x = cx + h + 14, mid = (exTop + bdc) / 2;
-            pipe.moveTo(x, exTop); pipe.lineTo(x + 130, mid - 20); pipe.lineTo(x + 230, mid - 55); pipe.lineTo(x + 280, mid - 55);
-            pipe.lineTo(x + 340, mid - 14); pipe.lineTo(x + 390, mid - 30); pipe.lineTo(x + 420, mid - 30); pipe.lineTo(x + 420, mid + 30);
-            pipe.lineTo(x + 390, mid + 30); pipe.lineTo(x + 340, mid + 14); pipe.lineTo(x + 280, mid + 55); pipe.lineTo(x + 230, mid + 55);
-            pipe.lineTo(x + 130, mid + 20); pipe.lineTo(x, bdc);
-            p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(6); p.setColor(0xffbbbbbb); c.drawPath(pipe, p);
-            part(c, "Crankshaft", cx, cy, 0.025f * s, (float) Math.toDegrees(Math.atan2(jy - cy, jx - cx)), 0xffb3b3b3);
-            line(c, jx, jy, cx, pin, 26, 0xffeeeeee);
-            part(c, "ConnectingRod", jx, jy, 0.025f * s, (float) Math.toDegrees(Math.atan2(cx - jx, jy - pin)), 0xffeeeeee);
+            if (barrel == null) try (InputStream in = getAssets().open("two_bg.png")) { barrel = BitmapFactory.decodeStream(in); }
+            catch (IOException e) { toast(e.toString()); return; }
+            float s = 2200, cx = 730, cy = 430, h = 55;
+            c.drawBitmap(barrel, null, new RectF(400, 0, 1200, 530), fill(Color.WHITE));
+            float pin = cy - live[17] * s, jx = cx + live[18] * s, jy = cy - live[19] * s, reach = 0.025f * s;
+            float crown = pin - h * 0.72f;
+            if (live[24] > 2000) { fill(0xccf4802a); c.drawRect(cx - 56, 98, cx + 56, crown, p); }
+            part(c, "Crankshaft", cx, cy, reach, (float) Math.toDegrees(Math.atan2(jy - cy, jx - cx)), 0xffb3b3b3);
+            float k = 0.65f * reach / (float) Math.hypot(cx - jx, pin - jy);
+            line(c, jx + (cx - jx) * k, jy + (pin - jy) * k, cx, pin, 26, 0xffeeeeee);
+            part(c, "ConnectingRod", jx, jy, reach, (float) Math.toDegrees(Math.atan2(cx - jx, jy - pin)), 0xffeeeeee);
+            fill(0xffeeeeee); c.drawCircle(jx, jy, 13, p);
             piston(c, cx, pin, h, Color.WHITE);
-            fill(BG); c.drawCircle(cx, pin, 12, p);
+            fill(BG); c.drawCircle(cx, pin, 9, p);
         }
 
         // True Wankel geometry: epitrochoid housing, triangular rotor turning at a third of shaft speed

@@ -12,7 +12,7 @@
 #include "units.h"
 #include "rotary_host.h"
 #include "two_stroke.h"
-#include "rx100_eq.h"
+#include "rx100_sampler.h"
 
 struct Host { Engine *engine; Vehicle *vehicle; Transmission *transmission; PistonEngineSimulator *sim; };
 static Host *host;
@@ -74,15 +74,14 @@ static void renderTwoStroke(int16_t *out, int n) {
     if (!ignition) { twoArmed = false; if (rpm > 500 && throttle > 0.1f) twoCharged = true; }
     else if (!twoSpark && twoCharged && rpm > 300) { twoArmed = true; twoCharged = false; }
     twoSpark = ignition;
-    static float history[1022];
-    static int at = 0;
+    static RxSampler voice;
+    static int sinceFire = 100000;
     for (int i = 0; i < n; ++i) {
-        const float v = (float)t.step();
-        if (t.firedEvent) { t.firedEvent = false; if (twoArmed) { popped |= 1u; twoArmed = false; } }
-        history[at] = history[at + 511] = v;
-        at = (at + 1) % 511;
-        float y = 0;
-        for (int k = 0; k < 511; ++k) y += history[at + k] * RX100_EQ[510 - k];
+        t.step();                                   // physics: rpm, load, pressures
+        if (t.omega > 890) t.ignition = false; else t.ignition = ignition;   // about 8,500 rpm
+        ++sinceFire;
+        if (t.firedEvent) { t.firedEvent = false; sinceFire = 0; if (twoArmed) { popped |= 1u; twoArmed = false; } }
+        const float y = voice.next(t.omega * 9.5493, t.throttle, sinceFire < 11000);
         out[i] = (int16_t)(std::max(-1.f, std::min(1.f, y)) * 32767);
         const int bin = (int)(t.theta / 6.2831853 * 128) & 127;
         pvX[bin] = (float)(t.stroke / 2 * std::cos(t.theta) + std::sqrt(t.rod * t.rod - std::pow(t.stroke / 2 * std::sin(t.theta), 2)));
