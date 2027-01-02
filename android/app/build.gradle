@@ -3,10 +3,10 @@ android {
     namespace 'com.enginesim'
     compileSdk 34
     defaultConfig {
-        applicationId 'com.enginesim'
+        applicationId 'io.github.peekumon.esa'
         minSdk 24
         targetSdk 34
-        versionCode 2
+        versionCode 3
         versionName '1.0'
         ndk { abiFilters 'arm64-v8a' }
         externalNativeBuild { cmake { arguments '-DANDROID_STL=c++_shared', '-DCMAKE_BUILD_TYPE=Release' } }
@@ -27,3 +27,14 @@ tasks.register('dataZip', Zip) {
 }
 android.sourceSets.main.assets.srcDirs = [dataDir, 'src/main/fonts']
 preBuild.dependsOn 'dataZip'
+
+// Release signing: used when android/keystore.properties exists (never commit that file or the key)
+def keyFile = rootProject.file('keystore.properties')
+if (keyFile.exists()) {
+    def keys = new Properties()
+    keyFile.withInputStream { keys.load(it) }
+    android {
+        signingConfigs { release { storeFile rootProject.file(keys.storeFile); storePassword keys.storePassword; keyAlias keys.keyAlias; keyPassword keys.keyPassword } }
+        buildTypes { release { signingConfig signingConfigs.release } }
+    }
+}

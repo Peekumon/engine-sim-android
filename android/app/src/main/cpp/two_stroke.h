@@ -11,7 +11,9 @@ struct TwoStroke {
     // engine description, overridden by the .2s file
     double bore = 0.050, stroke = 0.050, rod = 0.095, compression = 6.8, caseRatio = 3.0, exhaustPort = 0.029, transferPort = 0.0375,
            exhaustWidth = 0.030, transferWidth = 0.070, header = 0.36, belly = 0.075, outlet = 2.4e-4, inertia = 0.012, limit = 8500,
-           scatter = 0.12;
+           scatter = 0.12, redline = 9000, idleRpm = 1150, carbArea = 2.6e-4, reedArea = 7e-4, heat = 1.65, mass = 173,
+           wheel = 0.29, brakeForce = 900, friction = 0.55, gears = 4, ratio[6] = {25, 17, 12.6, 10.2, 8.8, 7.8};
+    double size = 1;                                   // displacement compared with the 98 cc original
     double area = 0, vd = 0, vc = 0, caseTdc = 0;
     // controls
     double throttle = 0, clutch = 1, brake = 0, dynoRpm = 0; bool ignition = false, starter = false; int gear = -1;
@@ -29,6 +31,16 @@ struct TwoStroke {
 
     TwoStroke() { build(); }
     void build() {
+        auto keep = [](double &v, double lo, double hi) { v = std::isfinite(v) ? std::min(hi, std::max(lo, v)) : lo; };
+        // out-of-range values would blow up the gas solver, so every size is held to a sane range
+        keep(bore, 0.03, 0.10); keep(stroke, 0.03, 0.10); keep(rod, 1.6 * stroke, 3 * stroke); keep(compression, 4, 12);
+        keep(caseRatio, 2.3, 6); keep(exhaustPort, 0.4 * stroke, 0.75 * stroke); keep(transferPort, exhaustPort, 0.92 * stroke);
+        keep(exhaustWidth, 0.01, 0.8 * bore); keep(transferWidth, 0.02, 1.8 * bore); keep(header, 0.1, 0.55); keep(belly, 0.04, 0.14);
+        keep(inertia, 0.006, 0.2); keep(redline, 3000, 14000); keep(limit, 2500, redline); keep(idleRpm, 800, 2000);
+        keep(gears, 1, 6); keep(mass, 50, 600); keep(wheel, 0.15, 0.45);
+        size = stroke * bore * bore / (0.05 * 0.05 * 0.05);
+        keep(outlet, 0.8e-4 * size, 8e-4 * size);
+        for (double &r : ratio) keep(r, 3, 60);
         area = PI / 4 * bore * bore; vd = area * stroke; vc = vd / (compression - 1); caseTdc = caseRatio * vd;
         for (int i = 0; i < N; ++i) {                   // header, diffuser, belly, baffle cone, silencer
             const double s = (i + 0.5) * DX;
@@ -64,10 +76,10 @@ struct TwoStroke {
         // idle screw: a small governor holds about 1400 rpm with the throttle shut
         meanOmega += (omega - meanOmega) * DT * 6;
         if (throttle < 0.03 && meanOmega > 60 && meanOmega < 330)
-            idleScrew = std::min(2.4e-5, std::max(1.5e-6, idleScrew + (121 - meanOmega) * 6e-8 * DT));
-        const double idle = throttle < 0.03 ? std::max(1.5e-6, idleScrew + (121 - omega) * 2e-8) : 6e-6;
-        const double carb = flow(idle + 2.6e-4 * std::pow(throttle, 1.6), PA, TA, pi, TA);
-        const double reed = pi > pc ? flow(std::min(7e-4, (pi - pc) * 1e-7), pi, TA, pc, Tc) : 0;
+            idleScrew = std::min(2.4e-5 * size, std::max(1.5e-6, idleScrew + (idleRpm * PI / 30 - meanOmega) * 6e-8 * DT));
+        const double idle = throttle < 0.03 ? std::max(1.5e-6, idleScrew + (idleRpm * PI / 30 - omega) * 2e-8) : 6e-6;
+        const double carb = flow(idle * (throttle < 0.03 ? 1 : size) + carbArea * size * std::pow(throttle, 1.6), PA, TA, pi, TA);
+        const double reed = pi > pc ? flow(std::min(reedArea * size, (pi - pc) * 1e-7 * size), pi, TA, pc, Tc) : 0;
         mi += (carb - reed) * DT;
         const double tr = flow(trPort, pc, Tc, p, T);       // transfer port
         const double p0 = pressure(0), T0 = p0 / (rho[0] * R);
@@ -101,7 +113,7 @@ struct TwoStroke {
                 burnt = true;
                 // no two cycles burn alike: this scatter is what keeps the note from sounding machine-made
                 const double n1 = std::rand() / (double)RAND_MAX, n2 = std::rand() / (double)RAND_MAX;
-                burnQ = m * charge / 15.0 * 43e6 * 1.65 * (idling ? 3.0 : 1) * (1 + scatter * (n1 + n2 - 1) * (omega < 300 ? 1.8 : 1));
+                burnQ = m * charge / 15.0 * 43e6 * heat * (idling ? 3.0 : 1) * (1 + scatter * (n1 + n2 - 1) * (omega < 300 ? 1.8 : 1));
                 burnAngle = 0.85 * (0.85 + 0.3 * n2);
                 burnLeft = 1; lit = true; firedEvent = true;
             }
@@ -157,26 +169,25 @@ struct TwoStroke {
         return hp1 + 0.06 * (carb * 400);
     }
     void dynamics(double dxdth) {
-        static constexpr double ratio[4] = {25.0, 17.0, 12.6, 10.2};     // engine turns per wheel turn
         const double gas = (p - PA) * area * dxdth - (pc - PA) * area * dxdth;
-        double torque = gas - (omega > 1 ? 0.55 + 0.0016 * omega + 3e-6 * omega * omega : 0);
-        if (starter && omega < 100) torque += 22;                          // kick start
+        double torque = gas - (omega > 1 ? (friction + 0.0016 * omega + 3e-6 * omega * omega) * size : 0);
+        if (starter && omega < 100) torque += 22 * size;                          // kick start
         // with the throttle shut the engine works against its own vacuum, so revs fall quickly
-        if (omega > 230) torque -= (1 - throttle) * (1 - throttle) * 0.011 * (omega - 230);
+        if (omega > 230) torque -= (1 - throttle) * (1 - throttle) * 0.011 * size * (omega - 230);
         double coupling = 0;
         if (gear >= 0) {
-            const double slip = omega - speed / 0.29 * ratio[gear];
-            coupling = std::max(-16.0, std::min(16.0, slip * 0.6)) * clutch;
+            const double slip = omega - speed / wheel * ratio[gear];
+            coupling = std::max(-16.0 * size, std::min(16.0 * size, slip * 0.6 * size)) * clutch;
         }
         double load = coupling;
         // idle speed control: the simplified model loses too much to carry the flywheel between sparse firings
         if (ignition && throttle < 0.05 && !starter && omega > 30 && omega < 230 && (gear < 0 || clutch < 0.1))
-            torque += std::max(-2.0, std::min(4.0, (121 - omega) * 0.12));
-        if (dynoRpm > 0) load += std::max(-25.0, std::min(25.0, (omega - dynoRpm * PI / 30) * 0.5));
+            torque += std::max(-2.0, std::min(4.0, (idleRpm * PI / 30 - omega) * 0.12)) * size;
+        if (dynoRpm > 0) load += std::max(-25.0 * size, std::min(25.0 * size, (omega - dynoRpm * PI / 30) * 0.5));
         omega = std::max(0.0, omega + (torque - load) / (inertia) * DT);   // flywheel
-        const double drive = gear >= 0 ? coupling * ratio[gear] / 0.29 * 0.9 : 0;
-        const double drag = speed > 0.05 ? 25 + 0.33 * speed * speed + 900 * brake : 0;
-        speed = std::max(0.0, speed + (drive - drag) / 173 * DT);
+        const double drive = gear >= 0 ? coupling * ratio[gear] / wheel * 0.9 : 0;
+        const double drag = speed > 0.05 ? 25 + 0.33 * speed * speed + brakeForce * brake : 0;
+        speed = std::max(0.0, speed + (drive - drag) / mass * DT);
         theta += omega * DT;
         if (theta >= 2 * PI) theta -= 2 * PI;
         torqueAvg += (load - torqueAvg) * DT * 8;

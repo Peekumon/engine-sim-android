@@ -1,6 +1,11 @@
-# Yamaha RX100-style single two-stroke. Lengths in metres; sizes are estimates.
+# Yamaha RX100. See docs/2S-SCRIPTING.md for what every line means.
 name Yamaha RX100
 muffler rx100_muffler.wav
+redline 9000
+idle_rpm 1150
+gears 25 17 12.6 10.2
+mass 173
+wheel_radius 0.29
 bore 0.050
 stroke 0.050
 rod 0.095
@@ -15,7 +20,6 @@ chamber_diameter 0.075
 outlet_area 0.00024
 inertia 0.018
 rev_limit 8500
-# sound
 volume 1.55
 idle_firing 0.23
 combustion_scatter 0.10

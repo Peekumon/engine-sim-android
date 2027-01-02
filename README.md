@@ -1,48 +1,39 @@
-# Engine Sim for Android
+# ESA: Engine Simulator Android
 
-An experimental Android port of [engine-sim](https://github.com/ange-yaghi/engine-sim) by Ange Yaghi, a real-time combustion engine simulator that generates engine sound.
+Start an engine on your phone, rev it, drive it and listen to it.
 
-## Features
+![Screenshot](docs/screenshot.png)
+<!-- Put your screenshot at docs/screenshot.png -->
 
-- Real-time engine simulation with audio (Oboe)
-- Tachometer, speedometer, gear indicator and animated pistons
-- Gas, brake and clutch pedals, ignition and starter
-- Custom engines from .mr files just like the original
+## What you can do
 
-## Rotary Engines
-- As the original engine-sim became closed source before the implementation of rotary engines, I couldn't get my hands on the code.
-- The game has rotary engine support even with custom engines import.
-- The visuals and mainly the sounds needs some finishing touches.
+- Drive with a clutch, brake, throttle and gears
+- Watch the engine move while the gauges react
+- Choose from piston engines, rotaries and a two-stroke Yamaha RX100
+- Turn the ignition off and on to make it pop
+- Run the dyno and see your power curve
+- Bring your own engines
+
+## Install
+
+Download the latest APK from the Releases page and open it on your phone. Android may ask you to allow installs from your browser. It needs Android 7 or newer.
 
 ## How to drive
 
-1. Turn on **IGN**, then hold **START** until the engine fires.
-2. Hold the **clutch** fully down and tap **GEAR +**.
-3. Release the clutch gradually while applying gas.
+1. Tap **IGN**, then hold **START**.
+2. Hold the clutch and tap **GEAR +**.
+3. Let the clutch go slowly while giving it gas.
 
-Slide higher on a pedal to press it harder.
+## Make your own engine
 
-## Custom engines
-
-Tap **MENU** and choose a mr file. All fields are required, and out-of-range values are clamped.
-
-## Build from source
-
-You need JDK 17 and the Android SDK, NDK and CMake.
-
-```bash
-cd android
-./gradlew assembleDebug
-```
-
-The APK is written to `android/app/build/outputs/apk/debug/`.
-
-## Limitations
-- The interface is much simpler than the desktop version.
-- Might get laggier on some phones as cylinder count goes up.
-- Not a complete port as some feature are still to be implemented.
+- Two-strokes: read the [two-stroke guide](docs/2S-SCRIPTING.md) and start from the [template](docs/template.2s).
+- Other engines: import `.mr` files from the menu.
 
 ## Credits
 
-Ported with the help of Claude Sonnet 5.6.
-The simulator and [constraint solver](https://github.com/ange-yaghi/simple-2d-constraint-solver) are by Ange Yaghi. See `LICENSE` for terms. This port is unofficial.
+- [Yopeeku](https://github.com/peekumon), who made this Android version
+- Claude, Anthropic's AI, which helped write it
+- [engine-sim](https://github.com/ange-yaghi/engine-sim) by Ange Yaghi, the original simulator this is built on
+- GNF font by Nytrock
+
+This is an unofficial port. See `LICENSE` for the original's terms.

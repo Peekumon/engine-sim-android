@@ -1,0 +1,44 @@
+# My two-stroke. Copy this file, rename it to something.2s and change the values.
+name My Engine
+muffler my_firing.wav        # a recording of ONE firing, kept next to this file
+
+# engine (metres)
+bore 0.050                   # 0.03 to 0.10
+stroke 0.050                 # 0.03 to 0.10
+rod 0.095                    # 1.6 to 3 times the stroke
+compression 6.8              # 4 to 12
+crankcase_ratio 3.0          # 2.3 to 6
+
+# ports: distance the piston travels from the top before each one opens
+exhaust_port 0.029
+transfer_port 0.0375
+exhaust_width 0.030
+transfer_width 0.070
+
+# breathing and exhaust
+carb_area 0.00026            # square metres
+reed_area 0.0007
+header_length 0.36
+chamber_diameter 0.075
+outlet_area 0.00024
+
+# behaviour
+inertia 0.018                # higher revs up and down more slowly
+friction 0.55
+power 1.65                   # strength of each combustion
+idle_rpm 1150
+idle_firing 0.23             # 1 fires every turn at idle; 0.23 lopes
+rev_limit 8500
+redline 9000
+combustion_scatter 0.10
+
+# vehicle
+gears 25 17 12.6 10.2        # engine turns per wheel turn, up to 6 gears
+mass 173                     # kg, including the rider
+wheel_radius 0.29
+brake_force 900
+
+# sound
+volume 1.55
+ride_volume 0.55             # above about 2200 rpm
+ride_highpass 1.4            # removes low thump at speed; 0 turns it off

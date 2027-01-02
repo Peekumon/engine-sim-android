@@ -70,7 +70,7 @@ static bool twoCharged = false, twoSpark = false, twoArmed = false;
 static void renderTwoStroke(int16_t *out, int n) {
     TwoStroke &t = *two;
     t.throttle = throttle; t.clutch = 1 - clutch; t.brake = brake; t.dynoRpm = dynoRpm;
-    t.ignition = ignition; t.starter = starter; t.gear = std::min(gear.load(), 3);
+    t.ignition = ignition; t.starter = starter; t.gear = std::min(gear.load(), (int)two->gears - 1);
     const double rpm = t.omega * 9.5493;
     if (!ignition) { twoArmed = false; if (rpm > 500 && throttle > 0.1f) twoCharged = true; }
     else if (!twoSpark && twoCharged && rpm > 300) { twoArmed = true; twoCharged = false; }
@@ -164,6 +164,8 @@ JNI(jstring, load)(JNIEnv *env, jobject, jstring jdir, jint simHz, jint rotors, 
         voice->read(dir, *two);
         std::vector<int16_t> ir = wav(dir.substr(0, dir.find_last_of('/') + 1) + voice->muffler);
         std::string missing;
+        // an imported engine may reuse the built-in RX100 sound
+        if (ir.empty()) ir = wav(dir.substr(0, dir.find("/assets/")) + "/assets/engines/two-stroke/" + voice->muffler);
         if (ir.empty()) { ir = {32767}; missing = "\n" + voice->muffler; }
         voice->start(ir);
         return env->NewStringUTF((voice->name + missing).c_str());
@@ -260,11 +262,13 @@ JNI(void, state)(JNIEnv *env, jobject, jfloatArray out) {
         float v[16 + 32 * 12 + 256] = {};
         const double rpm = t.omega * 9.5493, r = t.stroke / 2, torque = dynoRpm > 0 ? std::abs(t.torqueAvg) / 1.3558 : 0;
         v[0] = (float)rpm; v[1] = (float)t.speed; v[2] = (float)t.gear; v[3] = (float)(t.pc / 1000);
-        v[4] = 9000; v[5] = (float)(t.vd * 1000); v[6] = 1; v[7] = (float)torque; v[8] = (float)(torque * rpm / 5252);
+        v[4] = (float)t.redline; v[5] = (float)(t.vd * 1000); v[6] = 1; v[7] = (float)torque; v[8] = (float)(torque * rpm / 5252);
         v[13] = (float)t.theta; v[14] = (float)(popped.exchange(0) & 1);
         v[17] = (float)(r * std::cos(t.theta) + std::sqrt(t.rod * t.rod - std::pow(r * std::sin(t.theta), 2)));
         v[18] = v[20] = (float)(r * std::sin(t.theta)); v[19] = v[21] = (float)(r * std::cos(t.theta));
         v[24] = (float)(t.p / 1000); v[25] = (float)t.bore; v[26] = (float)(r + t.rod + 0.02);
+        v[30] = (float)t.gears; v[32] = (float)t.bore; v[33] = (float)t.exhaustPort; v[34] = (float)t.transferPort;
+        v[35] = (float)t.rod; v[36] = (float)t.stroke;
         for (int i = 0; i < 128; ++i) { v[400 + i] = pvX[i]; v[528 + i] = pvP[i]; }
         env->SetFloatArrayRegion(out, 0, 16 + 32 * 12 + 256, v);
         return;

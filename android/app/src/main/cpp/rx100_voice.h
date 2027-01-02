@@ -38,12 +38,22 @@ struct RxVoice {
                     : key == "crankcase_ratio" ? &t.caseRatio : key == "exhaust_port" ? &t.exhaustPort : key == "transfer_port" ? &t.transferPort
                     : key == "exhaust_width" ? &t.exhaustWidth : key == "transfer_width" ? &t.transferWidth : key == "header_length" ? &t.header
                     : key == "chamber_diameter" ? &t.belly : key == "outlet_area" ? &t.outlet : key == "inertia" ? &t.inertia
-                    : key == "rev_limit" ? &t.limit : key == "combustion_scatter" ? &t.scatter : key == "idle_firing" ? &t.idleFill : nullptr;
+                    : key == "rev_limit" ? &t.limit : key == "combustion_scatter" ? &t.scatter : key == "idle_firing" ? &t.idleFill : key == "redline" ? &t.redline
+                    : key == "idle_rpm" ? &t.idleRpm : key == "carb_area" ? &t.carbArea : key == "reed_area" ? &t.reedArea : key == "power" ? &t.heat
+                    : key == "mass" ? &t.mass : key == "wheel_radius" ? &t.wheel : key == "brake_force" ? &t.brakeForce : key == "friction" ? &t.friction : nullptr;
+            if (key == "gears") {          // overall engine-to-wheel ratios, first gear first
+                int count = 1;
+                t.ratio[0] = v;
+                while (count < 6 && in >> t.ratio[count]) ++count;
+                t.gears = count;
+                continue;
+            }
             if (d) *d = v;
             else if (key == "volume") volume = (float)v;
             else if (key == "ride_volume") rideVolume = (float)v;
             else if (key == "ride_highpass") highpass = (float)v;
         }
+        t.idleFill = std::min(1.0, std::max(0.15, t.idleFill));
         t.build();
     }
     void start(const std::vector<int16_t> &recording) {

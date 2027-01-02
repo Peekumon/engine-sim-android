@@ -48,10 +48,16 @@ public class MainActivity extends Activity {
         for (int i = 0; i < 6; i++)
             try { popIds[i] = pool.load(getAssets().openFd("pop" + i + ".wav"), 1); } catch (IOException e) { toast(e.toString()); }
         dash = new Dash();
-        setContentView(dash);
+        setContentView(new Boot());
+        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+            if (isFinishing()) return;
+            booting = false;
+            setContentView(dash);
+            if (resumed) run();
+        }, 2200);
     }
     void unpack() throws IOException {
-        File done = new File(getFilesDir(), "data-v6");
+        File done = new File(getFilesDir(), "data-v7");
         if (done.exists()) return;
         try (ZipInputStream zip = new ZipInputStream(getAssets().open("data.zip"))) {
             for (ZipEntry e; (e = zip.getNextEntry()) != null; ) {
@@ -70,9 +76,10 @@ public class MainActivity extends Activity {
     void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); }
 
     // The native side compiles assets/main.mr, the same entry point as the desktop app
-    int rotorCount, taps, hundredStart;
+    int rotorCount;
+    boolean booting = true, resumed, sweeping;
     float rotorRatio = 0.14f, topRpm, topSpeed, zeroTo100;
-    boolean view3d, flames;
+    boolean view3d;
     long launch;
     SoundPool pool;
     final int[] popIds = new int[6];
@@ -199,11 +206,17 @@ public class MainActivity extends Activity {
     }
     @Override protected void onResume() {
         super.onResume();
+        resumed = true;
+        if (!booting) run();
+    }
+    void run() {
         if (dirty) { loadEngine(); dirty = false; }
         send();
         start();
     }
     @Override protected void onPause() {
+        resumed = false;
+        sweeping = dyno = false;
         throttle = clutch = brake = 0;
         starter = false;
         stop();
@@ -229,6 +242,15 @@ public class MainActivity extends Activity {
             if ((fired >>> i & 1) != 0 && (rotors() == 0 || i % 2 == 0))
                 pool.play(popIds[(int) (Math.random() * 6)], volume, volume, 1, 0, rate);
     }
+    void toggleDyno() {
+        if (sweeping) { stopDyno(); return; }
+        if (!ignition || live[0] < 500) { toast("Start the engine first, then tap DYNO"); return; }
+        for (float[] f : dash.curve) Arrays.fill(f, 0);
+        sweeping = dyno = true;
+        gear = -1;
+        dynoRpm = 1500;
+    }
+    void stopDyno() { sweeping = dyno = false; throttle = 0; send(); }
     void send() { controls(ignition, starter, throttle, clutch, dyno ? dynoRpm : 0, gear, brake); }
 
     void find(File dir, String prefix, List<String> found) {
@@ -241,7 +263,7 @@ public class MainActivity extends Activity {
     }
     void menu() {
         String[] items = {"Choose engine", "Import engine / sound files", mph ? "Use km/h" : "Use mph", "Simulation rate: " + simHz + " Hz",
-                "Experimental: 3D engine view " + (view3d ? "ON" : "OFF"), "Reset records"};
+                "3D view (experimental): " + (view3d ? "ON" : "OFF"), "Reset records"};
         new AlertDialog.Builder(this).setTitle("Options").setItems(items, (d, i) -> {
             if (i == 0) {
                 List<String> found = new ArrayList<>();
@@ -249,7 +271,10 @@ public class MainActivity extends Activity {
                 Collections.sort(found);
                 Collections.addAll(found, "rotary:2", "rotary:3", "rotary:4");
                 String[] list = found.toArray(new String[0]);
-                new AlertDialog.Builder(this).setItems(list, (x, k) -> select(list[k])).show();
+                String[] labels = new String[list.length];
+                for (int n = 0; n < list.length; n++)
+                    labels[n] = list[n].replaceAll("^engines/", "").replaceAll("\\.(mr|2s)$", "").replaceAll("^rotary:(\\d)", "$1-rotor rotary").replace('_', ' ');
+                new AlertDialog.Builder(this).setTitle("Choose engine").setItems(labels, (x, k) -> { sweeping = dyno = false; select(list[k]); }).show();
             } else if (i == 1) {
                 startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
                         .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
@@ -307,6 +332,34 @@ public class MainActivity extends Activity {
         ignition = dyno = false;
         gear = -1;
         layer = 0;
+    }
+
+    /** Start-up screen in the style of the original: thin framed panels on near-black, then the logo. */
+    class Boot extends View {
+        final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        final Bitmap logo = BitmapFactory.decodeResource(getResources(), R.drawable.boot_logo);
+        final long begun = System.currentTimeMillis();
+        Boot() {
+            super(MainActivity.this);
+            try { p.setTypeface(Typeface.createFromAsset(getAssets(), "GNF.ttf")); } catch (RuntimeException optional) {}
+        }
+        @Override protected void onDraw(Canvas c) {
+            float k = getHeight() / 900f, w = getWidth() / k, done = Math.min(1, (System.currentTimeMillis() - begun) / 2000f);
+            c.drawColor(0xff171d27);
+            c.scale(k, k);
+            p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(2); p.setColor(0xff8a8d92);
+            c.drawRect(30, 30, w - 30, 870, p);
+            c.drawLine(30, 700, w - 30, 700, p);
+            p.setStyle(Paint.Style.FILL); p.setAlpha(255);
+            c.drawBitmap(logo, null, new RectF(w / 2 - 380, -10, w / 2 + 380, 750), p);
+            p.setColor(Color.WHITE); p.setTextSize(30); p.setTextAlign(Paint.Align.LEFT);
+            c.drawText("GITHUB.COM/PEEKUMON", 60, 755, p);
+            p.setTextAlign(Paint.Align.RIGHT);
+            c.drawText("BASED ON ENGINE-SIM BY ANGETHEGREAT", w - 60, 755, p);
+            p.setColor(0xff2a2f38); c.drawRect(60, 800, w - 60, 826, p);
+            p.setColor(0xffee4445); c.drawRect(60, 800, 60 + (w - 120) * done, 826, p);
+            if (done < 1) postInvalidateOnAnimation();
+        }
     }
 
     /** The desktop app's panel grid, 1600 x 900, centred. */
@@ -477,22 +530,26 @@ public class MainActivity extends Activity {
             c.drawRoundRect(new RectF(l, t, r, b), round, round, fill(color));
         }
         void twoStroke(Canvas c) {
-            float s = 4640, cx = 515, cy = 887, h = 113, reach = 0.025f * s;
+            float bore = live[32], stroke = live[36], rod = live[35];
+            if (bore <= 0) return;
+            float cx = 515, cy = 887, s = Math.min(232 / bore, 557 / (rod + stroke / 2)), h = bore / 2 * s, reach = stroke / 2 * s;
             float pin = cy - live[17] * s, jx = cx + live[18] * s, jy = cy - live[19] * s;
+            float tdc = cy - (stroke / 2 + rod) * s - 0.72f * h;        // piston crown at the top of its travel
+            float ex = tdc + live[33] * s, tr = tdc + live[34] * s, bdc = tdc + stroke * s;
+            float head = tdc - 24, in = cx - h, out = cx + h, foot = bdc + 224;
             c.save();
             c.translate(800, 0);
             c.scale(0.54f, 0.54f);
             c.translate(-cx, -90);
-            if (live[24] > 2000) box(c, 399, 224, 631, pin - 82, 0, 0xccf4802a);
-            box(c, 357, 145, 674, 320, 40, PINK);                 // head
-            box(c, 399, 224, 631, 320, 0, BG);
-            box(c, 425, 199, 605, 236, 13, BG);
-            if (live[24] > 2000) box(c, 399, 224, 631, Math.max(224, pin - 82), 0, 0xccf4802a);
-            box(c, 357, 260, 399, 422, 0, PINK);                  // left wall, transfer port below
-            box(c, 357, 477, 399, 704, 5, PINK);
-            box(c, 631, 260, 672, 379, 0, PINK);                  // right wall, exhaust port below
-            box(c, 631, 477, 672, 704, 5, PINK);
-            box(c, 497, 145, 533, 204, 5, 0xffe6e6e6);            // spark plug
+            box(c, in - 42, head - 79, out + 42, head + 96, 40, PINK);   // head
+            box(c, in, head, out, head + 96, 0, BG);
+            box(c, in + 26, head - 25, out - 26, head + 12, 13, BG);
+            if (live[24] > 2000) box(c, in, head, out, pin - 0.72f * h, 0, 0xccf4802a);
+            box(c, in - 42, head + 36, in, tr, 0, PINK);                 // left wall, transfer port below
+            box(c, in - 42, bdc, in, foot, 5, PINK);
+            box(c, out, head + 36, out + 41, ex, 0, PINK);               // right wall, exhaust port below
+            box(c, out, bdc, out + 41, foot, 5, PINK);
+            box(c, cx - 18, head - 79, cx + 18, head - 20, 5, 0xffe6e6e6);
             part(c, "Crankshaft", cx, cy, reach, (float) Math.toDegrees(Math.atan2(jy - cy, jx - cx)), 0xffb3b3b3);
             float k = 0.65f * reach / (float) Math.hypot(cx - jx, pin - jy);
             line(c, jx + (cx - jx) * k, jy + (pin - jy) * k, cx, pin, 56, 0xffeeeeee);
@@ -562,22 +619,7 @@ public class MainActivity extends Activity {
             if (kmh < 1) launch = 0; else if (launch == 0) launch = System.currentTimeMillis();
             if (kmh >= 100 && zeroTo100 == 0 && launch > 0) zeroTo100 = (System.currentTimeMillis() - launch) / 1000f;
             int bin = Math.min(99, (int) (rpm / 150));
-            if (dyno && live[7] > 0) { curve[0][bin] = live[7]; curve[1][bin] = live[8]; }
-            panel(c, -m, 0, m, 450, "DYNO CURVE");
-            float max = 50;
-            for (int i = 0; i < 100; i++) max = Math.max(max, Math.max(curve[0][i], curve[1][i]));
-            for (int k = 0; k < 2; k++) {
-                Path line = new Path();
-                boolean started = false;
-                for (int i = 0; i < 100; i++) {
-                    if (curve[k][i] <= 0) continue;
-                    float px = -m + 8 + (m - 16) * i / 100, py = 440 - 390 * curve[k][i] / max;
-                    if (started) line.lineTo(px, py); else line.moveTo(px, py);
-                    started = true;
-                }
-                stroke(c, line, k == 0 ? ORANGE : PINK);
-            }
-            text(c, dyno ? Math.round(max) + " MAX" : "TURN DYNO ON", -m / 2, 70, 18, Color.LTGRAY);
+            dynoGraph(c, -m, 0, m, 450);
             panel(c, -m, 450, m, 450, "PRESSURE / VOLUME");
             float lo = 9e9f, hi = -9e9f, top = 1000;
             for (int i = 0; i < 128; i++) { lo = Math.min(lo, live[400 + i]); hi = Math.max(hi, live[400 + i]); top = Math.max(top, live[528 + i]); }
@@ -598,11 +640,24 @@ public class MainActivity extends Activity {
                 fill(frac > 0.5f + i * 0.0625f ? (i < 4 ? BLUE : i < 6 ? YELLOW : RED) : 0xff25272a);
                 c.drawRect(1620, 840 - i * 48, 1580 + m, 878 - i * 48, p);
             }
-            // easter egg: tap the engine name seven times
-            if (flames && rpm > 3000 && throttle < 0.05f && Math.random() < 0.3) {
-                fill(0xccf4802a); c.drawCircle(1600 + m / 2, 480, 40 + (float) Math.random() * 50, p);
-                fill(YELLOW); c.drawCircle(1600 + m / 2, 480, 25, p);
+        }
+
+        void dynoGraph(Canvas c, float l, float t, float w, float h) {
+            panel(c, l, t, w, h, "DYNO CURVE");
+            float max = 5;
+            for (int i = 0; i < 100; i++) max = Math.max(max, Math.max(curve[0][i], curve[1][i]));
+            for (int k = 0; k < 2; k++) {
+                Path line = new Path();
+                boolean started = false;
+                for (int i = 0; i < 100; i++) {
+                    if (curve[k][i] <= 0) continue;
+                    float px = l + 8 + (w - 16) * i * 150 / Math.max(3000, live[4]), py = t + h - 8 - (h - 70) * curve[k][i] / max;
+                    if (started) line.lineTo(px, py); else line.moveTo(px, py);
+                    started = true;
+                }
+                stroke(c, line, k == 0 ? ORANGE : PINK);
             }
+            text(c, max > 5 ? String.format("%.1f LB-FT / HP MAX", max) : "TAP DYNO", l + w / 2, t + 48, 15, Color.LTGRAY);
         }
 
         @Override protected void onDraw(Canvas c) {
@@ -614,6 +669,12 @@ public class MainActivity extends Activity {
             c.translate(left, top);
             c.scale(scale, scale);
             pops();
+            if (sweeping) {
+                throttle = 1;
+                gear = -1;
+                dynoRpm += 12;                                  // about 700 rpm each second
+                if (dynoRpm >= live[4] - 200 || !ignition) stopDyno(); else send();
+            }
             int n = (int) live[6];
             gear = Math.min(gear, 7);
             float rpm = live[0], red = Math.max(1000, live[4]), top10 = (float) Math.ceil(red / 1000 + 1) * 1000;
@@ -639,7 +700,7 @@ public class MainActivity extends Activity {
             }
 
             panel(c, 400, 0, 800, 530, "");
-            if (engine.endsWith(".2s")) { gear = Math.min(gear, 3); twoStroke(c); }
+            if (engine.endsWith(".2s")) { gear = Math.min(gear, Math.max(1, (int) live[30]) - 1); twoStroke(c); }
             else if (rotors() > 0) rotary(c, rotors());
             else if (view3d) {
                 // extruded view: every cylinder layer stepped back into the screen
@@ -652,10 +713,14 @@ public class MainActivity extends Activity {
             for (int i = 0; i < 3; i++) System.arraycopy(history[i], 1, history[i], 0, history[i].length - 1);
             history[0][159] = live[24];
             history[1][159] = Math.max(live[22], live[23]);
-            history[2][159] = rpm;
+            if (sweeping && live[7] > 0 && dynoRpm > 1900) {     // skip the first moments while the dyno settles
+                int bin = Math.min(99, (int) (rpm / 150));
+                curve[0][bin] = live[7];
+                curve[1][bin] = live[8];
+            }
             scope(c, 400, 530, 267, 170, "CYL 1 PRESSURE", history[0], ORANGE);
             scope(c, 667, 530, 266, 170, "VALVE LIFT", history[1], BLUE);
-            scope(c, 933, 530, 267, 170, "RPM TRACE", history[2], YELLOW);
+            dynoGraph(c, 933, 530, 267, 170);
 
             gauge(c, 1200, 0, 200, 250, "ENGINE SPEED", rpm, 0, top10, " rpm", red / top10);
             gauge(c, 1400, 0, 200, 250, "VEHICLE SPEED", live[1] * (mph ? 2.237f : 3.6f), 0, mph ? 220 : 350, mph ? " mph" : " km/h", 2);
@@ -694,7 +759,7 @@ public class MainActivity extends Activity {
                 if (x >= 0 && x < 200 && y > 560) clutch = Math.max(0, Math.min(1, (870 - y) / 260));
                 else if (x >= 200 && x < 400 && y > 560) brake = Math.max(0, Math.min(1, (870 - y) / 260));
                 else if (x >= 1400 && x < 1600 && y > 480) throttle = Math.max(0, Math.min(1, (870 - y) / 340));
-                else if (x >= 1200 && x < 1400 && y > 480) dynoRpm = 500 + 9500 * Math.max(0, Math.min(1, (870 - y) / 340));
+                else if (x >= 1200 && x < 1400 && y > 480) { }   // the dyno sets its own speed
                 else if (y >= 700 && x >= 533 && x < 667) starter = true;
             }
             if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
@@ -702,12 +767,11 @@ public class MainActivity extends Activity {
                 if (y >= 700 && x >= 400 && x < 1200) {
                     int b = (int) ((x - 400) * 6 / 800);
                     if (b == 0) ignition = !ignition;
-                    if (b == 2) dyno = !dyno;
+                    if (b == 2) toggleDyno();
                     if (b == 3) gear = Math.max(-1, gear - 1);
                     if (b == 4) gear = Math.min(7, gear + 1);
                     if (b == 5) menu();
                 } else if (x >= 400 && x < 1200 && y < 530) layer++;
-                else if (x >= 0 && x < 400 && y < 90 && ++taps % 7 == 0) { flames = !flames; toast(flames ? "FLAMES UNLOCKED" : "Flames off"); }
             }
             send();
             return true;

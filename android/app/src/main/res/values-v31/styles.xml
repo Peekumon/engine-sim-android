@@ -1,0 +1,6 @@
+<resources>
+  <style name="Esa" parent="@android:style/Theme.Black.NoTitleBar.Fullscreen">
+    <item name="android:windowBackground">@color/logo_bg</item>
+    <item name="android:windowSplashScreenBackground">@color/logo_bg</item>
+  </style>
+</resources>
