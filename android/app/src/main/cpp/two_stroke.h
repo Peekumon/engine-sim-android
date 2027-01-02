@@ -161,6 +161,8 @@ struct TwoStroke {
         const double gas = (p - PA) * area * dxdth - (pc - PA) * area * dxdth;
         double torque = gas - (omega > 1 ? 0.55 + 0.0016 * omega + 3e-6 * omega * omega : 0);
         if (starter && omega < 100) torque += 22;                          // kick start
+        // with the throttle shut the engine works against its own vacuum, so revs fall quickly
+        if (omega > 230) torque -= (1 - throttle) * (1 - throttle) * 0.011 * (omega - 230);
         double coupling = 0;
         if (gear >= 0) {
             const double slip = omega - speed / 0.29 * ratio[gear];
@@ -171,7 +173,7 @@ struct TwoStroke {
         if (ignition && throttle < 0.05 && !starter && omega > 30 && omega < 230 && (gear < 0 || clutch < 0.1))
             torque += std::max(-2.0, std::min(4.0, (121 - omega) * 0.12));
         if (dynoRpm > 0) load += std::max(-25.0, std::min(25.0, (omega - dynoRpm * PI / 30) * 0.5));
-        omega = std::max(0.0, omega + (torque - load) / ((omega < 300 && throttle < 0.03 ? 1.5 : 1.0) * inertia) * DT);   // flywheel
+        omega = std::max(0.0, omega + (torque - load) / (inertia) * DT);   // flywheel
         const double drive = gear >= 0 ? coupling * ratio[gear] / 0.29 * 0.9 : 0;
         const double drag = speed > 0.05 ? 25 + 0.33 * speed * speed + 900 * brake : 0;
         speed = std::max(0.0, speed + (drive - drag) / 173 * DT);

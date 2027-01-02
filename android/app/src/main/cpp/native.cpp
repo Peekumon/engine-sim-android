@@ -165,8 +165,7 @@ JNI(jstring, load)(JNIEnv *env, jobject, jstring jdir, jint simHz, jint rotors, 
         std::vector<int16_t> ir = wav(dir.substr(0, dir.find_last_of('/') + 1) + voice->muffler);
         std::string missing;
         if (ir.empty()) { ir = {32767}; missing = "\n" + voice->muffler; }
-        std::vector<int16_t> road = wav(dir.substr(0, dir.find_last_of('/') + 1) + voice->ride);
-        voice->start(ir, road.empty() ? ir : road);
+        voice->start(ir);
         return env->NewStringUTF((voice->name + missing).c_str());
     }
     if (rotors > 0) {

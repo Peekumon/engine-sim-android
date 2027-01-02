@@ -51,7 +51,7 @@ public class MainActivity extends Activity {
         setContentView(dash);
     }
     void unpack() throws IOException {
-        File done = new File(getFilesDir(), "data-v4");
+        File done = new File(getFilesDir(), "data-v6");
         if (done.exists()) return;
         try (ZipInputStream zip = new ZipInputStream(getAssets().open("data.zip"))) {
             for (ZipEntry e; (e = zip.getNextEntry()) != null; ) {

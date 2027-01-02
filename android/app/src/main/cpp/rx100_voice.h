@@ -10,16 +10,17 @@
 #include "two_stroke.h"
 
 struct RxVoice {
-    std::string name = "TWO-STROKE", muffler = "rx100_muffler.wav", ride = "";
-    float volume = 1.0f, rideVolume = 1.0f;
-    std::vector<float> ir, road;
-    struct Ring { const std::vector<float> *from = nullptr; int at = 0, length = 0; float gain = 0; } rings[96];
+    std::string name = "TWO-STROKE", muffler = "rx100_muffler.wav";
+    float volume = 1.0f, rideVolume = 0.5f, highpass = 1.4f;
+    std::vector<float> ir;
+    int onset = 0;              // where the bang begins inside the recording
+    struct Ring { const std::vector<float> *from = nullptr; int first = 0, at = 0, length = 0; float gain = 0; } rings[96];
     int next = 0, seen = 0;
     float previous = 0;
 
-    void ringOnce(const std::vector<float> &from, int length, float gain) {
-        if (gain <= 0.001f || from.empty()) return;
-        rings[next] = {&from, 0, std::min((int)from.size(), length), gain};
+    void ringOnce(int first, int length, float gain) {
+        if (gain <= 0.001f || ir.empty()) return;
+        rings[next] = {&ir, first, 0, std::min((int)ir.size() - first, length), gain};
         next = (next + 1) % 96;
     }
     // "key value" lines; lengths in metres
@@ -31,7 +32,6 @@ struct RxVoice {
             if (!(in >> key) || key[0] == '#') continue;
             if (key == "name") { std::getline(in >> std::ws, name); continue; }
             if (key == "muffler") { in >> muffler; continue; }
-            if (key == "ride_muffler") { in >> ride; continue; }
             double v;
             if (!(in >> v)) continue;
             double *d = key == "bore" ? &t.bore : key == "stroke" ? &t.stroke : key == "rod" ? &t.rod : key == "compression" ? &t.compression
@@ -42,20 +42,18 @@ struct RxVoice {
             if (d) *d = v;
             else if (key == "volume") volume = (float)v;
             else if (key == "ride_volume") rideVolume = (float)v;
+            else if (key == "ride_highpass") highpass = (float)v;
         }
         t.build();
     }
-    void start(const std::vector<int16_t> &idle, const std::vector<int16_t> &riding) {
-        ir.assign(idle.begin(), idle.end());
+    void start(const std::vector<int16_t> &recording) {
+        ir.assign(recording.begin(), recording.end());
         for (float &v : ir) v /= 32768.0f;
-        // level the riding muffler to the same energy as the recorded firing
-        road.assign(riding.begin(), riding.begin() + std::min<size_t>(riding.size(), 6000));
-        double a = 0, b = 1e-9;
-        for (size_t i = 0; i < ir.size() && i < 6000; ++i) a += ir[i] * ir[i];
-        for (float v : road) b += (double)v * v;
-        const float level = (float)std::sqrt(a / b);
-        for (float &v : road) v *= level;
+        int peak = 0;
+        for (size_t i = 0; i < ir.size(); ++i) if (std::fabs(ir[i]) > std::fabs(ir[peak])) peak = (int)i;
+        onset = std::max(0, peak - 350);
     }
+    float low[2] = {0, 0}, mix = 0, cutoff = 0;
     // advance the engine n samples and render their sound
     template <class Step> void render(int16_t *out, int n, TwoStroke &t, Step step) {
         for (int i = 0; i < n; ++i) {
@@ -66,19 +64,28 @@ struct RxVoice {
                 const float riding = (float)std::min(1.0, std::max(0.0, (rpm - 2200) / 900));
                 const float power = t.fired ? 0.75f + 0.25f * (float)t.throttle : 0.18f + 0.35f * (float)t.strength;   // unfired: air pumping through
                 if (!t.quiet) {
-                    ringOnce(ir, std::max(2500, (int)(44100 * 60 / rpm * 3 + (1 - riding) * 9000)), volume * power * (1 - riding));
-                    // small timing-free variation stands in for turbulence in the pipe
-                    ringOnce(road, 6000, rideVolume * power * riding * (0.9f + 0.2f * std::rand() / (float)RAND_MAX));
+                    ringOnce(0, std::max(2500, (int)(44100 * 60 / rpm * 3 + (1 - riding) * 9000)), volume * power * (1 - riding));
+                    // under way only the bang itself is heard before the next one arrives
+                    ringOnce(onset, (int)(44100 * 60 / rpm * 1.15) + 100, rideVolume * power * riding);
+                    mix = riding;
+                    cutoff = (float)(rpm / 60 * highpass);
                 }
             }
             float y = 0;
             for (Ring &r : rings) {
                 if (!r.from || r.at >= r.length) continue;
                 const int left = r.length - r.at;
-                y += (*r.from)[r.at++] * r.gain * (left < 600 ? left / 600.0f : 1);
+                const int fade = std::min(600, r.length / 4 + 1);
+                y += (*r.from)[r.first + r.at] * r.gain * (left < fade ? left / (float)fade : 1) * (r.first && r.at < 40 ? r.at / 40.0f : 1);
+                ++r.at;
             }
             // more pulses per second pile up: hold the loudness steady, then soft-limit
             y *= (float)(1.0 / std::sqrt(std::max(1.0, t.omega / 250)));
+            // the tuned pipe passes little of the slow firing note itself once on song
+            const float k = std::min(0.5f, 6.2831853f * cutoff / 44100);
+            float thin = y;
+            for (float &l : low) { l += k * (thin - l); thin -= l; }
+            y += mix * (1.6f * thin - y);
             if (std::fabs(y) > 0.8f) y = std::copysign(0.8f + 0.2f * std::tanh((std::fabs(y) - 0.8f) * 5), y);
             out[i] = (int16_t)(y * 32767);
         }

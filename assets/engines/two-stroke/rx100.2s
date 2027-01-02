@@ -13,11 +13,11 @@ transfer_width 0.070
 header_length 0.36
 chamber_diameter 0.075
 outlet_area 0.00024
-inertia 0.012
+inertia 0.018
 rev_limit 8500
 # sound
 volume 1.55
 idle_firing 0.23
 combustion_scatter 0.10
-ride_muffler ../../sound-library/smooth/smooth_11.wav
-ride_volume 0.65
+ride_volume 0.55
+ride_highpass 1.4
